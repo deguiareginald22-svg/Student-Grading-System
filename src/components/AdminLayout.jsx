@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import { Icon } from './Icons';
@@ -13,6 +13,20 @@ export function AdminLayout({ classes, refreshClasses, onLogout }) {
   const navigate = useNavigate();
 
   const activeClasses = classes.filter((c) => !c.archived_at);
+
+  useEffect(() => {
+    if (!sidebarOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    function onKeyDown(e) {
+      if (e.key === 'Escape') setSidebarOpen(false);
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [sidebarOpen]);
 
   async function handleCreateClass(e) {
     e.preventDefault();
@@ -54,17 +68,11 @@ export function AdminLayout({ classes, refreshClasses, onLogout }) {
             <span>College Grade Portal</span>
           </div>
           <button
-            className="btn btn-sm"
-            style={{
-              display: sidebarOpen ? 'inline-flex' : 'none',
-              background: 'transparent',
-              color: '#fff',
-              borderColor: 'rgba(255,255,255,0.2)',
-            }}
+            className="btn btn-sm sidebar-close-btn"
             onClick={() => setSidebarOpen(false)}
             aria-label="Close navigation"
           >
-            <Icon name="x" size={14} />
+            <Icon name="x" size={16} />
           </button>
         </div>
 

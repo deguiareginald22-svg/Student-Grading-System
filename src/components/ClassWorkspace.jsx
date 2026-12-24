@@ -6,6 +6,7 @@ import { ExcelUploadModal } from './ExcelUploadModal';
 import { Icon } from './Icons';
 
 const CODES_TAB = '__activation_codes__';
+const inFlightCodesRequests = new Map();
 
 const STATUS_BADGE = {
   active: { label: 'Activated', cls: 'badge-green' },
@@ -138,16 +139,23 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
     };
   }, [activeSheet?.id]);
 
-  async function loadActivationCodes() {
+  async function loadActivationCodes(forceFresh = false) {
     if (!classId) return;
     setLoadingCodes(true);
     setError('');
     try {
-      const res = await invokeFunction(
-        'admin-actions',
-        { action: 'get_class_activation_codes', classId },
-        session.access_token
-      );
+      let promise = !forceFresh ? inFlightCodesRequests.get(classId) : null;
+      if (!promise) {
+        promise = invokeFunction(
+          'admin-actions',
+          { action: 'get_class_activation_codes', classId },
+          session.access_token
+        ).finally(() => {
+          inFlightCodesRequests.delete(classId);
+        });
+        inFlightCodesRequests.set(classId, promise);
+      }
+      const res = await promise;
       setCodesData(res.rows || []);
     } catch (err) {
       setError(err.message || 'Could not load activation codes.');
@@ -374,7 +382,7 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
         { action: 'generate_code', studentId: studentRow.student_id },
         session.access_token
       );
-      await loadActivationCodes();
+      await loadActivationCodes(true);
     } catch (err) {
       setError(err.message);
     }
@@ -406,8 +414,8 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
           <h1>{currentClass.name}</h1>
           {currentClass.description && <div className="muted">{currentClass.description}</div>}
         </div>
-        <div className="toolbar-group">
-          <button className="btn btn-primary" onClick={() => setUploadTarget(null)}>
+        <div className="toolbar-group class-actions">
+          <button className="btn btn-primary class-upload-btn" onClick={() => setUploadTarget(null)}>
             <Icon name="upload" size={15} />
             <span>Upload Excel File</span>
           </button>
@@ -601,7 +609,7 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
                 )}
               </div>
 
-              <div className="toolbar-group">
+              <div className="toolbar-group workspace-controls">
                 <label className="switch-label">
                   <input
                     type="checkbox"

@@ -167,7 +167,7 @@ Deno.serve(async (req) => {
     const codeHash = await sha256Hex(cleanCode);
     const nowIso = new Date().toISOString();
 
-    const { data: codeRow } = await admin
+    const { data: codeRow, error: codeErr } = await admin
       .from('activation_codes')
       .select('id, code_type, expires_at')
       .eq('student_id', student.id)
@@ -176,6 +176,11 @@ Deno.serve(async (req) => {
       .is('invalidated_at', null)
       .gt('expires_at', nowIso)
       .maybeSingle();
+
+    if (codeErr) {
+      console.error('activation_codes lookup failed:', codeErr);
+      return jsonResponse({ error: `Activation lookup failed: ${codeErr.message}` }, 500);
+    }
 
     if (!codeRow) {
       await recordFailure(admin, ipKey, MAX_IP_ATTEMPTS);

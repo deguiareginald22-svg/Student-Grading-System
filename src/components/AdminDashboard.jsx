@@ -339,10 +339,9 @@ export function AdminSettingsPage({ classes, refreshClasses, session }) {
       <section className="card" style={{ marginBottom: 20, overflow: 'hidden' }}>
         <div className="workspace-toolbar">
           <strong>Student Accounts ({totalCount})</strong>
-          <form onSubmit={handleSearchSubmit} className="toolbar-group">
+          <form onSubmit={handleSearchSubmit} className="toolbar-group search-form">
             <input
-              className="input"
-              style={{ width: 240, padding: '6px 10px' }}
+              className="input search-input"
               placeholder="Search School ID or name..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
@@ -492,18 +491,7 @@ export function AdminSettingsPage({ classes, refreshClasses, session }) {
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {archivedClasses.map((cls) => (
-              <div
-                key={cls.id}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 10,
-                  padding: '10px 12px',
-                  border: '1px solid var(--border)',
-                  borderRadius: 7,
-                }}
-              >
+              <div key={cls.id} className="archived-class-row">
                 <div>
                   <strong>{cls.name}</strong>
                   <div className="muted">

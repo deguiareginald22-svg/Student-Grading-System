@@ -82,7 +82,7 @@ Deno.serve(async (req) => {
 
       let existingCodes: any[] = [];
       if (studentIds.length > 0) {
-        const { data: codesData } = await admin
+        const { data: codesData, error: codesErr } = await admin
           .from('activation_codes')
           .select('id, student_id, code_encrypted, code_type, expires_at, created_at')
           .in('student_id', studentIds)
@@ -90,6 +90,9 @@ Deno.serve(async (req) => {
           .is('invalidated_at', null)
           .gt('expires_at', nowIso)
           .order('created_at', { ascending: false });
+        if (codesErr) {
+          return jsonResponse({ error: `Failed to read activation codes: ${codesErr.message}` }, 500);
+        }
         existingCodes = codesData || [];
       }
 

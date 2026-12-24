@@ -47,11 +47,17 @@ export function StudentDashboard({ studentProfile, onLogout }) {
       </header>
 
       <main className="student-main">
-        <div className="student-welcome">
+        <div className="student-welcome card">
           <div>
             <h1>Welcome, {student?.full_name || 'Student'}</h1>
-            <div className="muted">
-              School ID: <strong>{student?.school_id || '—'}</strong>
+            <div className="student-id-row">
+              <span className="muted">School ID:</span>
+              <span className="badge badge-blue">{student?.school_id || '—'}</span>
+              {!loading && cards.length > 0 && (
+                <span className="badge badge-gray">
+                  {cards.length} {cards.length === 1 ? 'Class' : 'Classes'}
+                </span>
+              )}
             </div>
           </div>
         </div>
