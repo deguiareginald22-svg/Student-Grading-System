@@ -269,6 +269,13 @@ export function ExcelUploadModal({ classId, targetSheet = null, onClose, onImpor
         </div>
 
         {error && <div className="alert alert-error">{error}</div>}
+        {targetSheet && (
+          <div className="alert alert-info">
+            Replacing <strong>{targetSheet.display_name}</strong> — choose 1 worksheet below. To
+            import multiple worksheets as tabs, use <strong>Upload Excel File</strong> at the top
+            of the class.
+          </div>
+        )}
 
         <div className="field">
           <label htmlFor="excel-file-input">Select Excel File (.xlsx or .xls)</label>

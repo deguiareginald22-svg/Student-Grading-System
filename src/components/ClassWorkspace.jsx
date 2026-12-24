@@ -644,10 +644,10 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
 
                 <button
                   className="btn btn-sm"
-                  onClick={() => setUploadTarget(activeSheet)}
+                  onClick={() => setUploadTarget(activeSheet.headers?.length ? activeSheet : null)}
                 >
                   <Icon name="upload" size={14} />
-                  <span>{activeSheet.headers?.length ? 'Replace Data' : 'Upload Excel'}</span>
+                  <span>{activeSheet.headers?.length ? 'Replace This Sheet' : 'Upload Excel File'}</span>
                 </button>
 
                 <button
@@ -756,9 +756,9 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
                         Copy from Uploaded Sheet
                       </button>
                     )}
-                    <button className="btn" onClick={() => setUploadTarget(activeSheet)}>
+                    <button className="btn btn-primary" onClick={() => setUploadTarget(null)}>
                       <Icon name="upload" size={15} />
-                      <span>Upload Excel Here</span>
+                      <span>Upload Excel File (Multiple Sheets)</span>
                     </button>
                   </div>
                 </div>
