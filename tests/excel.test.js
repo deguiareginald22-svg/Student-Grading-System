@@ -106,6 +106,16 @@ describe('Excel parser and validator', () => {
     // Rating Sheet has school title banners at top; suggestHeaderRowIndex should find Row 8 (index 7)
     const ratingMatrix = sheetToMatrix(wb.Sheets['Rating Sheet']);
     expect(suggestHeaderRowIndex(ratingMatrix)).toBe(7);
+
+    // Reference sheet "table" has no School ID column; all rows should still be importable
+    const tableMatrix = sheetToMatrix(wb.Sheets['table']);
+    const tableResult = parseWorksheetData(tableMatrix, {
+      headerRowIndex: 0,
+      firstRowIsData: true,
+    });
+    expect(tableResult.schoolIdCol).toBe('');
+    expect(tableResult.rows.length).toBeGreaterThan(20);
+    expect(tableResult.rows.every((r) => r.include && r.status === 'valid')).toBe(true);
   });
 });
 

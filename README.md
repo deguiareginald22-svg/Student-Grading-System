@@ -42,7 +42,7 @@ Option B — **SQL Editor**:
 Deploy both Edge Functions using the Supabase CLI:
 ```bash
 npx supabase functions deploy student-activate --no-verify-jwt
-npx supabase functions deploy admin-actions
+npx supabase functions deploy admin-actions --no-verify-jwt
 ```
 
 Optional Edge Function secrets (set via `npx supabase secrets set`):

@@ -54,6 +54,8 @@ CREATE TABLE IF NOT EXISTS public.class_sheets (
   school_id_col TEXT NOT NULL DEFAULT '',
   student_name_col TEXT NOT NULL DEFAULT '',
   is_student_display_sheet BOOLEAN NOT NULL DEFAULT FALSE,
+  sheet_kind TEXT NOT NULL DEFAULT 'imported'
+    CHECK (sheet_kind IN ('published', 'imported')),
   sort_order INT NOT NULL DEFAULT 0,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -76,7 +78,7 @@ CREATE INDEX IF NOT EXISTS idx_enrollments_student_id ON public.class_student_en
 CREATE TABLE IF NOT EXISTS public.grade_rows (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   class_sheet_id UUID NOT NULL REFERENCES public.class_sheets(id) ON DELETE CASCADE,
-  student_id UUID NOT NULL REFERENCES public.students(id) ON DELETE CASCADE,
+  student_id UUID REFERENCES public.students(id) ON DELETE CASCADE,
   row_data JSONB NOT NULL DEFAULT '{}'::jsonb,
   row_number INT NOT NULL,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -384,7 +386,8 @@ CREATE OR REPLACE FUNCTION public.import_class_sheet(
   p_student_name_col TEXT,
   p_rows JSONB,
   p_filename TEXT,
-  p_storage_path TEXT DEFAULT NULL
+  p_storage_path TEXT DEFAULT NULL,
+  p_sheet_kind TEXT DEFAULT 'imported'
 )
 RETURNS UUID
 LANGUAGE plpgsql
@@ -402,6 +405,7 @@ DECLARE
   v_merged_visible JSONB;
   v_h JSONB;
   v_key TEXT;
+  v_kind TEXT := CASE WHEN p_sheet_kind = 'published' THEN 'published' ELSE 'imported' END;
 BEGIN
   IF NOT public.is_professor() THEN
     RAISE EXCEPTION 'Unauthorized: professor access required';
@@ -437,8 +441,9 @@ BEGIN
         display_name = p_display_name,
         headers = p_headers,
         visible_columns = v_merged_visible,
-        school_id_col = p_school_id_col,
-        student_name_col = p_student_name_col,
+        school_id_col = COALESCE(p_school_id_col, ''),
+        student_name_col = COALESCE(p_student_name_col, ''),
+        sheet_kind = v_kind,
         updated_at = NOW()
     WHERE id = v_sheet_id;
 
@@ -450,48 +455,61 @@ BEGIN
 
     INSERT INTO public.class_sheets (
       class_id, original_sheet_name, display_name, headers, visible_columns,
-      school_id_col, student_name_col, is_student_display_sheet, sort_order
+      school_id_col, student_name_col, is_student_display_sheet, sheet_kind, sort_order
     )
     VALUES (
       p_class_id, p_original_sheet_name, p_display_name, p_headers, p_visible_columns,
-      p_school_id_col, p_student_name_col, FALSE, v_next_order
+      COALESCE(p_school_id_col, ''), COALESCE(p_student_name_col, ''), (v_kind = 'published'), v_kind, v_next_order
     )
     RETURNING id INTO v_sheet_id;
   END IF;
 
-  -- Upsert students, ensure account rows & enrollments, and insert grade rows
+  -- Upsert students (when School ID is present), match by name fallback, and insert grade rows
   FOR v_row IN SELECT * FROM jsonb_array_elements(p_rows)
   LOOP
     v_school_id := TRIM(COALESCE(v_row->>'school_id', ''));
     v_full_name := TRIM(COALESCE(v_row->>'full_name', ''));
+    v_student_id := NULL;
 
-    IF v_school_id = '' THEN
-      RAISE EXCEPTION 'Invalid import row: missing School ID at row %', v_row->>'row_number';
-    END IF;
+    IF v_school_id <> '' THEN
+      SELECT id INTO v_student_id
+      FROM public.students
+      WHERE LOWER(TRIM(school_id)) = LOWER(v_school_id);
 
-    SELECT id INTO v_student_id
-    FROM public.students
-    WHERE LOWER(TRIM(school_id)) = LOWER(v_school_id);
+      IF NOT FOUND THEN
+        INSERT INTO public.students (school_id, full_name)
+        VALUES (v_school_id, CASE WHEN v_full_name <> '' THEN v_full_name ELSE v_school_id END)
+        RETURNING id INTO v_student_id;
 
-    IF NOT FOUND THEN
-      INSERT INTO public.students (school_id, full_name)
-      VALUES (v_school_id, CASE WHEN v_full_name <> '' THEN v_full_name ELSE v_school_id END)
-      RETURNING id INTO v_student_id;
-
-      INSERT INTO public.student_accounts (student_id, status)
-      VALUES (v_student_id, 'not_activated')
-      ON CONFLICT (student_id) DO NOTHING;
-    ELSE
-      IF v_full_name <> '' THEN
-        UPDATE public.students
-        SET full_name = v_full_name, updated_at = NOW()
-        WHERE id = v_student_id;
+        INSERT INTO public.student_accounts (student_id, status)
+        VALUES (v_student_id, 'not_activated')
+        ON CONFLICT (student_id) DO NOTHING;
+      ELSE
+        IF v_full_name <> '' THEN
+          UPDATE public.students
+          SET full_name = v_full_name, updated_at = NOW()
+          WHERE id = v_student_id;
+        END IF;
       END IF;
+
+      INSERT INTO public.class_student_enrollments (class_id, student_id)
+      VALUES (p_class_id, v_student_id)
+      ON CONFLICT (class_id, student_id) DO NOTHING;
+    ELSIF v_full_name <> '' THEN
+      SELECT s.id INTO v_student_id
+      FROM public.class_student_enrollments cse
+      JOIN public.students s ON s.id = cse.student_id
+      WHERE cse.class_id = p_class_id
+        AND LOWER(TRIM(s.full_name)) = LOWER(v_full_name)
+      LIMIT 1;
     END IF;
 
-    INSERT INTO public.class_student_enrollments (class_id, student_id)
-    VALUES (p_class_id, v_student_id)
-    ON CONFLICT (class_id, student_id) DO NOTHING;
+    IF v_student_id IS NOT NULL AND EXISTS (
+      SELECT 1 FROM public.grade_rows
+      WHERE class_sheet_id = v_sheet_id AND student_id = v_student_id
+    ) THEN
+      v_student_id := NULL;
+    END IF;
 
     INSERT INTO public.grade_rows (class_sheet_id, student_id, row_data, row_number)
     VALUES (
@@ -515,8 +533,8 @@ GRANT EXECUTE ON FUNCTION public.get_my_role() TO authenticated;
 REVOKE ALL ON FUNCTION public.get_my_grade_cards() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.get_my_grade_cards() TO authenticated;
 
-REVOKE ALL ON FUNCTION public.import_class_sheet(UUID, UUID, TEXT, TEXT, JSONB, JSONB, TEXT, TEXT, JSONB, TEXT, TEXT) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.import_class_sheet(UUID, UUID, TEXT, TEXT, JSONB, JSONB, TEXT, TEXT, JSONB, TEXT, TEXT) TO authenticated;
+REVOKE ALL ON FUNCTION public.import_class_sheet(UUID, UUID, TEXT, TEXT, JSONB, JSONB, TEXT, TEXT, JSONB, TEXT, TEXT, TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.import_class_sheet(UUID, UUID, TEXT, TEXT, JSONB, JSONB, TEXT, TEXT, JSONB, TEXT, TEXT, TEXT) TO authenticated;
 
 -- Helper for Edge Functions (service_role) to safely find student by normalized school_id
 CREATE OR REPLACE FUNCTION public.find_student_by_school_id(p_school_id TEXT)
@@ -534,3 +552,18 @@ $$;
 
 REVOKE ALL ON FUNCTION public.find_student_by_school_id(TEXT) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.find_student_by_school_id(TEXT) TO service_role;
+
+-- Explicit schema, table, and helper function grants (RLS still enforces professor/student access)
+GRANT USAGE ON SCHEMA public TO anon, authenticated;
+GRANT SELECT ON public.admin_users TO authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON
+  public.classes,
+  public.class_sheets,
+  public.class_student_enrollments,
+  public.grade_rows,
+  public.grade_imports,
+  public.students,
+  public.student_accounts
+TO authenticated;
+REVOKE ALL ON TABLE public.activation_codes, public.auth_rate_limits FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.is_professor() TO authenticated;

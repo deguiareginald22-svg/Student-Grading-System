@@ -15,4 +15,4 @@ enable_signup = false
 verify_jwt = false
 
 [functions.admin-actions]
-verify_jwt = true
+verify_jwt = false

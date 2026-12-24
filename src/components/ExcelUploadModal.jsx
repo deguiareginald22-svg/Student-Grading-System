@@ -121,6 +121,22 @@ export function ExcelUploadModal({ classId, targetSheet = null, onClose, onImpor
     });
   }
 
+  function toggleAllRows(sheetName) {
+    setSheetConfigs((prev) => {
+      const current = prev[sheetName];
+      const rows = current.parsed.rows;
+      const allSelected = rows.length > 0 && rows.every((r) => r.include);
+      const updatedRows = rows.map((r) => ({ ...r, include: !allSelected }));
+      return {
+        ...prev,
+        [sheetName]: {
+          ...current,
+          parsed: { ...current.parsed, rows: updatedRows },
+        },
+      };
+    });
+  }
+
   function toggleSheetSelection(name) {
     if (targetSheet) {
       setSelectedNames([name]);
@@ -135,22 +151,27 @@ export function ExcelUploadModal({ classId, targetSheet = null, onClose, onImpor
     });
   }
 
+  function toggleSelectAllSheets() {
+    if (!workbook || targetSheet) return;
+    if (selectedNames.length === workbook.SheetNames.length) {
+      setSelectedNames([]);
+    } else {
+      setSelectedNames([...workbook.SheetNames]);
+      if (!activeSheetName && workbook.SheetNames.length > 0) {
+        setActiveSheetName(workbook.SheetNames[0]);
+      }
+    }
+  }
+
   function validateBeforeImport() {
     if (selectedNames.length === 0) {
       return 'Select at least one worksheet to import.';
     }
     for (const name of selectedNames) {
       const cfg = sheetConfigs[name];
-      if (!cfg.schoolIdCol) {
-        return `Worksheet "${name}": Please select the School ID column.`;
-      }
       const included = cfg.parsed.rows.filter((r) => r.include);
       if (included.length === 0) {
-        return `Worksheet "${name}": No student rows are selected for import.`;
-      }
-      const badRows = included.filter((r) => r.status !== 'valid');
-      if (badRows.length > 0) {
-        return `Worksheet "${name}": ${badRows.length} selected row(s) have missing or duplicate School IDs. Uncheck non-student rows or fix the Excel file before importing.`;
+        return `Worksheet "${name}": No rows are selected for import.`;
       }
     }
     return null;
@@ -211,11 +232,12 @@ export function ExcelUploadModal({ classId, targetSheet = null, onClose, onImpor
           p_display_name: (cfg.displayName || name).trim(),
           p_headers: cfg.parsed.headers,
           p_visible_columns: visibleColumns,
-          p_school_id_col: cfg.schoolIdCol,
+          p_school_id_col: cfg.schoolIdCol || '',
           p_student_name_col: cfg.studentNameCol || '',
           p_rows: payloadRows,
           p_filename: file.name,
           p_storage_path: storagePath,
+          p_sheet_kind: targetSheet?.sheet_kind || 'imported',
         });
         if (rpcErr) throw rpcErr;
         lastImportedSheetId = sheetId;
@@ -262,10 +284,23 @@ export function ExcelUploadModal({ classId, targetSheet = null, onClose, onImpor
         {workbook && (
           <>
             <div style={{ marginBottom: 12 }}>
-              <div style={{ fontSize: '0.85rem', fontWeight: 600, marginBottom: 6 }}>
-                {targetSheet
-                  ? 'Choose source worksheet to import:'
-                  : 'Select worksheets to import:'}
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+                <span style={{ fontSize: '0.85rem', fontWeight: 600 }}>
+                  {targetSheet
+                    ? 'Choose source worksheet to import:'
+                    : 'Select worksheets to import:'}
+                </span>
+                {!targetSheet && workbook.SheetNames.length > 1 && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={toggleSelectAllSheets}
+                  >
+                    {selectedNames.length === workbook.SheetNames.length
+                      ? 'Deselect All'
+                      : 'Select All Worksheets'}
+                  </button>
+                )}
               </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
                 {workbook.SheetNames.map((name) => {
@@ -380,7 +415,7 @@ export function ExcelUploadModal({ classId, targetSheet = null, onClose, onImpor
                         updateSheetConfig(activeSheetName, { schoolIdCol: e.target.value })
                       }
                     >
-                      <option value="">-- Select Column --</option>
+                      <option value="">-- None (Reference / Name-matched) --</option>
                       {activeCfg.parsed.headers.map((h) => (
                         <option key={h.key} value={h.key}>
                           {h.label}
@@ -409,24 +444,47 @@ export function ExcelUploadModal({ classId, targetSheet = null, onClose, onImpor
                 </div>
 
                 {/* Validation summary */}
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
-                  <span className="badge badge-blue">
-                    {activeCfg.parsed.rows.filter((r) => r.include).length} selected rows
-                  </span>
-                  {activeCfg.parsed.blankRowsSkipped > 0 && (
-                    <span className="badge badge-gray">
-                      {activeCfg.parsed.blankRowsSkipped} blank row(s) skipped
+                <div
+                  style={{
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                    marginBottom: 10,
+                  }}
+                >
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                    <span className="badge badge-blue">
+                      {activeCfg.parsed.rows.filter((r) => r.include).length} /{' '}
+                      {activeCfg.parsed.rows.length} selected rows
                     </span>
-                  )}
-                  {activeCfg.parsed.missingIdCount > 0 && (
-                    <span className="badge badge-amber">
-                      {activeCfg.parsed.missingIdCount} row(s) missing School ID (unchecked)
-                    </span>
-                  )}
-                  {activeCfg.parsed.duplicateIds.length > 0 && (
-                    <span className="badge badge-red">
-                      Duplicate School IDs: {activeCfg.parsed.duplicateIds.join(', ')}
-                    </span>
+                    {activeCfg.parsed.blankRowsSkipped > 0 && (
+                      <span className="badge badge-gray">
+                        {activeCfg.parsed.blankRowsSkipped} blank row(s) skipped
+                      </span>
+                    )}
+                    {activeCfg.parsed.missingIdCount > 0 && (
+                      <span className="badge badge-amber">
+                        {activeCfg.parsed.missingIdCount} row(s) without School ID
+                      </span>
+                    )}
+                    {activeCfg.parsed.duplicateIds.length > 0 && (
+                      <span className="badge badge-red">
+                        Duplicate School IDs: {activeCfg.parsed.duplicateIds.join(', ')}
+                      </span>
+                    )}
+                  </div>
+                  {activeCfg.parsed.rows.length > 0 && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => toggleAllRows(activeSheetName)}
+                    >
+                      {activeCfg.parsed.rows.every((r) => r.include)
+                        ? 'Deselect All Rows'
+                        : 'Select All Rows'}
+                    </button>
                   )}
                 </div>
 
@@ -434,7 +492,17 @@ export function ExcelUploadModal({ classId, targetSheet = null, onClose, onImpor
                   <table className="excel-table">
                     <thead>
                       <tr>
-                        <th className="excel-row-num">Use</th>
+                        <th className="excel-row-num">
+                          <input
+                            type="checkbox"
+                            title="Select / Deselect all rows"
+                            checked={
+                              activeCfg.parsed.rows.length > 0 &&
+                              activeCfg.parsed.rows.every((r) => r.include)
+                            }
+                            onChange={() => toggleAllRows(activeSheetName)}
+                          />
+                        </th>
                         <th className="excel-row-num">Row</th>
                         <th>Status</th>
                         {activeCfg.parsed.headers.map((h) => (

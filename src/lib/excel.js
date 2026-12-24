@@ -215,16 +215,18 @@ export function parseWorksheetData(
     let status = 'valid';
     let issue = '';
 
-    if (!schoolId) {
-      status = 'missing_id';
-      issue = 'Missing School ID';
-      missingIdCount++;
-    } else if ((counts.get(norm) || 0) > 1) {
-      status = 'duplicate_id';
-      issue = `Duplicate School ID (${schoolId})`;
-      if (!seenDuplicates.has(norm)) {
-        seenDuplicates.add(norm);
-        duplicateIds.push(schoolId);
+    if (schoolIdCol) {
+      if (!schoolId) {
+        status = 'missing_id';
+        issue = 'Missing School ID';
+        missingIdCount++;
+      } else if ((counts.get(norm) || 0) > 1) {
+        status = 'duplicate_id';
+        issue = `Duplicate School ID (${schoolId})`;
+        if (!seenDuplicates.has(norm)) {
+          seenDuplicates.add(norm);
+          duplicateIds.push(schoolId);
+        }
       }
     }
 
@@ -234,7 +236,7 @@ export function parseWorksheetData(
       fullName,
       status,
       issue,
-      include: status === 'valid',
+      include: status !== 'missing_id',
     };
   });
 

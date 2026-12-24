@@ -133,6 +133,9 @@ export function StudentLoginPage({ onSessionUpdated }) {
         <div>
           Forgot your password? <Link to="/reactivate">Reactivate Account with New Code</Link>
         </div>
+        <div>
+          Instructor? <Link to="/professor-login">Professor Sign In</Link>
+        </div>
       </div>
     </AuthShell>
   );

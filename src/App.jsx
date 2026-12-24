@@ -41,41 +41,45 @@ export default function App() {
       setInitializing(false);
       return null;
     }
-    const {
-      data: { session: currentSession },
-    } = await supabase.auth.getSession();
+    try {
+      const {
+        data: { session: currentSession },
+      } = await supabase.auth.getSession();
 
-    setSession(currentSession);
-    if (!currentSession) {
-      setRoleInfo(null);
-      setClasses([]);
-      setInitializing(false);
-      return null;
-    }
+      setSession(currentSession);
+      if (!currentSession) {
+        setRoleInfo(null);
+        setClasses([]);
+        return null;
+      }
 
-    const { data: info, error } = await supabase.rpc('get_my_role');
-    if (error || !info || info.role === 'unauthorized' || info.role === 'anonymous') {
-      await supabase.auth.signOut();
+      const { data: info, error } = await supabase.rpc('get_my_role');
+      if (error || !info || info.role === 'unauthorized' || info.role === 'anonymous') {
+        await supabase.auth.signOut();
+        setSession(null);
+        setRoleInfo(null);
+        return null;
+      }
+
+      if (info.role === 'student' && info.student?.status !== 'active') {
+        await supabase.auth.signOut();
+        setSession(null);
+        setRoleInfo(null);
+        return null;
+      }
+
+      setRoleInfo(info);
+      if (info.role === 'professor') {
+        await refreshClasses();
+      }
+      return info;
+    } catch {
       setSession(null);
       setRoleInfo(null);
-      setInitializing(false);
       return null;
-    }
-
-    if (info.role === 'student' && info.student?.status !== 'active') {
-      await supabase.auth.signOut();
-      setSession(null);
-      setRoleInfo(null);
+    } finally {
       setInitializing(false);
-      return null;
     }
-
-    setRoleInfo(info);
-    if (info.role === 'professor') {
-      await refreshClasses();
-    }
-    setInitializing(false);
-    return info;
   }, [refreshClasses]);
 
   useEffect(() => {

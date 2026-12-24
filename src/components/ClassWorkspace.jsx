@@ -28,6 +28,10 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
 
   const [showVisibility, setShowVisibility] = useState(false);
   const [uploadTarget, setUploadTarget] = useState(undefined); // undefined=closed, null=new, sheetObj=replace
+  const [showPopulateModal, setShowPopulateModal] = useState(false);
+  const [sourceSheetId, setSourceSheetId] = useState('');
+  const [sourceColKeys, setSourceColKeys] = useState([]);
+  const [populating, setPopulating] = useState(false);
 
   const [codesData, setCodesData] = useState([]);
   const [loadingCodes, setLoadingCodes] = useState(false);
@@ -40,7 +44,7 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
     setLoadingSheets(true);
     setError('');
     try {
-      const { data, error: fetchErr } = await supabase
+      let { data, error: fetchErr } = await supabase
         .from('class_sheets')
         .select('*')
         .eq('class_id', classId)
@@ -48,21 +52,45 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
         .order('created_at', { ascending: true });
 
       if (fetchErr) throw fetchErr;
-      const list = data || [];
+      let list = data || [];
+
+      // Ensure the built-in first sheet ("Published Grades") exists for every class
+      if (!list.some((s) => s.sheet_kind === 'published')) {
+        const { data: createdPub, error: pubErr } = await supabase
+          .from('class_sheets')
+          .insert({
+            class_id: classId,
+            original_sheet_name: 'Published Grades',
+            display_name: 'Published Grades',
+            headers: [],
+            visible_columns: {},
+            sheet_kind: 'published',
+            is_student_display_sheet: true,
+            sort_order: -1,
+          })
+          .select('*')
+          .single();
+
+        if (!pubErr && createdPub) {
+          list = [createdPub, ...list];
+        }
+      }
+
       setSheets(list);
 
+      const pubSheet = list.find((s) => s.sheet_kind === 'published');
       const urlTab = searchParams.get('tab');
       if (urlTab === 'codes') {
         setActiveTab(CODES_TAB);
       } else if (urlTab === 'upload') {
         setUploadTarget(null);
-        setActiveTab(list[0]?.id || CODES_TAB);
+        setActiveTab(pubSheet?.id || list[0]?.id || CODES_TAB);
       } else if (preferredSheetId && list.some((s) => s.id === preferredSheetId)) {
         setActiveTab(preferredSheetId);
       } else if (activeTab && (activeTab === CODES_TAB || list.some((s) => s.id === activeTab))) {
         // keep current
       } else {
-        setActiveTab(list[0]?.id || CODES_TAB);
+        setActiveTab(pubSheet?.id || list[0]?.id || CODES_TAB);
       }
       if (urlTab) setSearchParams({}, { replace: true });
     } catch (err) {
@@ -80,6 +108,8 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
     loadSheets();
   }, [classId]);
 
+  const publishedSheet = sheets.find((s) => s.sheet_kind === 'published') || null;
+  const importedSheets = sheets.filter((s) => s.sheet_kind !== 'published');
   const activeSheet = sheets.find((s) => s.id === activeTab) || null;
 
   useEffect(() => {
@@ -131,6 +161,96 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
       loadActivationCodes();
     }
   }, [activeTab, classId]);
+
+  function openPopulateFromSheet() {
+    const first = importedSheets[0];
+    setSourceSheetId(first?.id || '');
+    setSourceColKeys(first ? (first.headers || []).map((h) => h.key) : []);
+    setShowPopulateModal(true);
+  }
+
+  function handleSourceSheetChange(nextId) {
+    setSourceSheetId(nextId);
+    const src = importedSheets.find((s) => s.id === nextId);
+    setSourceColKeys(src ? (src.headers || []).map((h) => h.key) : []);
+  }
+
+  async function handlePopulatePublished(e) {
+    e.preventDefault();
+    if (!publishedSheet || !sourceSheetId) return;
+    const srcSheet = importedSheets.find((s) => s.id === sourceSheetId);
+    if (!srcSheet) return;
+    if (sourceColKeys.length === 0) {
+      setError('Select at least one column to copy into Published Grades.');
+      return;
+    }
+
+    setPopulating(true);
+    setError('');
+    try {
+      const { data: srcRows, error: srcErr } = await supabase
+        .from('grade_rows')
+        .select('student_id, row_number, row_data, students(school_id, full_name)')
+        .eq('class_sheet_id', srcSheet.id)
+        .order('row_number', { ascending: true });
+      if (srcErr) throw srcErr;
+
+      const selectedHeaders = (srcSheet.headers || []).filter((h) =>
+        sourceColKeys.includes(h.key)
+      );
+      const visibleCols = buildDefaultVisibility(
+        selectedHeaders,
+        srcSheet.school_id_col,
+        srcSheet.student_name_col
+      );
+
+      const payloadRows = (srcRows || []).map((r, idx) => {
+        const filteredData = {};
+        for (const h of selectedHeaders) {
+          filteredData[h.key] = r.row_data?.[h.key] ?? '';
+        }
+        const stu = Array.isArray(r.students) ? r.students[0] : r.students;
+        const rawSchoolId =
+          stu?.school_id ||
+          (srcSheet.school_id_col ? r.row_data?.[srcSheet.school_id_col] : '') ||
+          '';
+        const rawFullName =
+          stu?.full_name ||
+          (srcSheet.student_name_col ? r.row_data?.[srcSheet.student_name_col] : '') ||
+          '';
+
+        return {
+          school_id: String(rawSchoolId).trim(),
+          full_name: String(rawFullName).trim(),
+          row_number: idx + 1,
+          row_data: filteredData,
+        };
+      });
+
+      await supabase.rpc('import_class_sheet', {
+        p_class_id: classId,
+        p_sheet_id: publishedSheet.id,
+        p_original_sheet_name: srcSheet.display_name,
+        p_display_name: publishedSheet.display_name,
+        p_headers: selectedHeaders,
+        p_visible_columns: visibleCols,
+        p_school_id_col: srcSheet.school_id_col || '',
+        p_student_name_col: srcSheet.student_name_col || '',
+        p_rows: payloadRows,
+        p_filename: `Copied from ${srcSheet.display_name}`,
+        p_storage_path: null,
+        p_sheet_kind: 'published',
+      });
+
+      setShowPopulateModal(false);
+      setMsg(`Loaded "${srcSheet.display_name}" into Published Grades.`);
+      await loadSheets(publishedSheet.id);
+    } catch (err) {
+      setError(err.message || 'Could not populate Published Grades.');
+    } finally {
+      setPopulating(false);
+    }
+  }
 
   async function handleRenameClass() {
     if (!currentClass) return;
@@ -232,7 +352,7 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
   }
 
   async function handleDeleteRow(row) {
-    if (!window.confirm('Delete this student grade record from this worksheet?')) return;
+    if (!window.confirm('Delete this row from this worksheet?')) return;
     const { error: err } = await supabase.from('grade_rows').delete().eq('id', row.id);
     if (err) return setError(err.message);
     setRows((prev) => prev.filter((r) => r.id !== row.id));
@@ -277,6 +397,8 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
     );
   }
 
+  const selectedSource = importedSheets.find((s) => s.id === sourceSheetId) || null;
+
   return (
     <div>
       <div className="page-header">
@@ -305,9 +427,39 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
       {msg && <div className="alert alert-success">{msg}</div>}
 
       <section className="card" style={{ overflow: 'hidden' }}>
-        {/* Worksheet Tabs */}
+        {/* Worksheet Tabs: [Published Grades] [Student Activation Codes] | [Uploaded Sheets...] [+] */}
         <div className="sheet-tabs-bar">
-          {sheets.map((s) => (
+          {publishedSheet && (
+            <button
+              type="button"
+              className={`sheet-tab ${activeTab === publishedSheet.id ? 'active' : ''}`}
+              onClick={() => {
+                setActiveTab(publishedSheet.id);
+                setMsg('');
+              }}
+            >
+              <span>{publishedSheet.display_name}</span>
+              {publishedSheet.is_student_display_sheet && (
+                <span className="badge badge-green" style={{ fontSize: '0.68rem', padding: '1px 6px' }}>
+                  Live
+                </span>
+              )}
+            </button>
+          )}
+
+          <button
+            type="button"
+            className={`sheet-tab sheet-tab-special ${activeTab === CODES_TAB ? 'active' : ''}`}
+            onClick={() => {
+              setActiveTab(CODES_TAB);
+              setMsg('');
+            }}
+          >
+            <Icon name="key" size={14} />
+            <span>Student Activation Codes</span>
+          </button>
+
+          {importedSheets.map((s) => (
             <button
               key={s.id}
               type="button"
@@ -329,22 +481,10 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
           <button
             type="button"
             className="sheet-tab"
-            title="Add worksheet from Excel"
+            title="Upload Excel worksheet(s)"
             onClick={() => setUploadTarget(null)}
           >
             <Icon name="plus" size={14} />
-          </button>
-
-          <button
-            type="button"
-            className={`sheet-tab sheet-tab-special ${activeTab === CODES_TAB ? 'active' : ''}`}
-            onClick={() => {
-              setActiveTab(CODES_TAB);
-              setMsg('');
-            }}
-          >
-            <Icon name="key" size={14} />
-            <span>Student Activation Codes</span>
           </button>
         </div>
 
@@ -357,7 +497,7 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
               <div>
                 <strong>Student Activation Codes</strong>
                 <div className="muted">
-                  Distribute these single-use codes to unregistered students. Existing valid codes are preserved.
+                  Student list and one-time activation codes for this class. Existing valid codes are preserved.
                 </div>
               </div>
               <button
@@ -392,7 +532,7 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
                   ) : codesData.length === 0 ? (
                     <tr>
                       <td colSpan={6} style={{ textAlign: 'center', padding: 20 }}>
-                        No students in this class yet. Upload an Excel worksheet to populate students.
+                        No students in this class yet. Upload a worksheet with School IDs to populate students.
                       </td>
                     </tr>
                   ) : (
@@ -436,7 +576,7 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
         ) : !activeSheet ? (
           <div style={{ padding: 32, textAlign: 'center' }}>
             <p className="muted" style={{ marginBottom: 12 }}>
-              This class has no worksheets yet. Upload an Excel workbook to get started.
+              Upload an Excel workbook to get started.
             </p>
             <button className="btn btn-primary" onClick={() => setUploadTarget(null)}>
               <Icon name="upload" size={15} />
@@ -448,10 +588,16 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
             <div className="workspace-toolbar">
               <div>
                 <strong>{activeSheet.display_name}</strong>
-                {activeSheet.original_sheet_name !== activeSheet.display_name && (
+                {activeSheet.sheet_kind === 'published' ? (
                   <span className="muted" style={{ marginLeft: 8 }}>
-                    (Original: {activeSheet.original_sheet_name})
+                    (Columns &amp; rows shown to students)
                   </span>
+                ) : (
+                  activeSheet.original_sheet_name !== activeSheet.display_name && (
+                    <span className="muted" style={{ marginLeft: 8 }}>
+                      (Original: {activeSheet.original_sheet_name})
+                    </span>
+                  )
                 )}
               </div>
 
@@ -462,23 +608,34 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
                     checked={Boolean(activeSheet.is_student_display_sheet)}
                     onChange={() => handleTogglePublish(activeSheet)}
                   />
-                  <span>Show Worksheet to Students</span>
+                  <span>Publish to Students</span>
                 </label>
 
-                <button
-                  className="btn btn-sm"
-                  onClick={() => setShowVisibility((v) => !v)}
-                >
-                  <Icon name="eye" size={14} />
-                  <span>Column Visibility</span>
-                </button>
+                {activeSheet.sheet_kind === 'published' && importedSheets.length > 0 && (
+                  <button
+                    className="btn btn-sm btn-primary"
+                    onClick={openPopulateFromSheet}
+                  >
+                    Copy from Uploaded Sheet
+                  </button>
+                )}
+
+                {activeSheet.headers?.length > 0 && (
+                  <button
+                    className="btn btn-sm"
+                    onClick={() => setShowVisibility((v) => !v)}
+                  >
+                    <Icon name="eye" size={14} />
+                    <span>Column Visibility</span>
+                  </button>
+                )}
 
                 <button
                   className="btn btn-sm"
                   onClick={() => setUploadTarget(activeSheet)}
                 >
                   <Icon name="upload" size={14} />
-                  <span>Replace Data</span>
+                  <span>{activeSheet.headers?.length ? 'Replace Data' : 'Upload Excel'}</span>
                 </button>
 
                 <button
@@ -488,16 +645,18 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
                   Rename
                 </button>
 
-                <button
-                  className="btn btn-sm btn-danger"
-                  onClick={() => handleDeleteSheet(activeSheet)}
-                >
-                  <Icon name="trash" size={14} />
-                </button>
+                {activeSheet.sheet_kind !== 'published' && (
+                  <button
+                    className="btn btn-sm btn-danger"
+                    onClick={() => handleDeleteSheet(activeSheet)}
+                  >
+                    <Icon name="trash" size={14} />
+                  </button>
+                )}
               </div>
             </div>
 
-            {showVisibility && (
+            {showVisibility && activeSheet.headers?.length > 0 && (
               <div className="visibility-panel">
                 <div
                   style={{
@@ -513,7 +672,7 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
                       Student Grade Visibility Settings
                     </strong>
                     <div className="muted">
-                      Checked columns appear on student grade cards when this worksheet is enabled.
+                      Checked columns appear on student grade cards when this worksheet is published.
                     </div>
                   </div>
                   <div className="toolbar-group">
@@ -571,67 +730,88 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
             )}
 
             <div className="sheet-table-wrap">
-              <table className="excel-table">
-                <thead>
-                  <tr>
-                    <th className="excel-row-num">#</th>
-                    {(activeSheet.headers || []).map((h) => (
-                      <th key={h.key}>
-                        {h.label}
-                        {activeSheet.visible_columns?.[h.key] && (
-                          <span
-                            title="Visible to students"
-                            style={{ color: 'var(--blue-600)', marginLeft: 4 }}
-                          >
-                            &bull;
-                          </span>
-                        )}
-                      </th>
-                    ))}
-                    <th style={{ width: 60 }}>Row</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {loadingRows ? (
+              {!activeSheet.headers || activeSheet.headers.length === 0 ? (
+                <div style={{ padding: 32, textAlign: 'center' }}>
+                  <p className="muted" style={{ marginBottom: 12 }}>
+                    {activeSheet.sheet_kind === 'published'
+                      ? 'This Published Grades sheet is empty. Upload an Excel sheet directly or copy columns from any uploaded worksheet.'
+                      : 'No columns found in this worksheet.'}
+                  </p>
+                  <div className="toolbar-group" style={{ justifyContent: 'center' }}>
+                    {activeSheet.sheet_kind === 'published' && importedSheets.length > 0 && (
+                      <button className="btn btn-primary" onClick={openPopulateFromSheet}>
+                        Copy from Uploaded Sheet
+                      </button>
+                    )}
+                    <button className="btn" onClick={() => setUploadTarget(activeSheet)}>
+                      <Icon name="upload" size={15} />
+                      <span>Upload Excel Here</span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <table className="excel-table">
+                  <thead>
                     <tr>
-                      <td
-                        colSpan={(activeSheet.headers?.length || 0) + 2}
-                        style={{ textAlign: 'center', padding: 20 }}
-                      >
-                        Loading records...
-                      </td>
+                      <th className="excel-row-num">#</th>
+                      {activeSheet.headers.map((h) => (
+                        <th key={h.key}>
+                          {h.label}
+                          {activeSheet.visible_columns?.[h.key] && (
+                            <span
+                              title="Visible to students"
+                              style={{ color: 'var(--blue-600)', marginLeft: 4 }}
+                            >
+                              &bull;
+                            </span>
+                          )}
+                        </th>
+                      ))}
+                      <th style={{ width: 60 }}>Row</th>
                     </tr>
-                  ) : rows.length === 0 ? (
-                    <tr>
-                      <td
-                        colSpan={(activeSheet.headers?.length || 0) + 2}
-                        style={{ textAlign: 'center', padding: 20 }}
-                      >
-                        No grade rows in this worksheet.
-                      </td>
-                    </tr>
-                  ) : (
-                    rows.map((row) => (
-                      <tr key={row.id}>
-                        <td className="excel-row-num">{row.row_number}</td>
-                        {(activeSheet.headers || []).map((h) => (
-                          <td key={h.key}>{row.row_data?.[h.key] ?? ''}</td>
-                        ))}
-                        <td>
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-danger"
-                            title="Delete grade record"
-                            onClick={() => handleDeleteRow(row)}
-                          >
-                            <Icon name="trash" size={12} />
-                          </button>
+                  </thead>
+                  <tbody>
+                    {loadingRows ? (
+                      <tr>
+                        <td
+                          colSpan={activeSheet.headers.length + 2}
+                          style={{ textAlign: 'center', padding: 20 }}
+                        >
+                          Loading records...
                         </td>
                       </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
+                    ) : rows.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={activeSheet.headers.length + 2}
+                          style={{ textAlign: 'center', padding: 20 }}
+                        >
+                          No rows in this worksheet.
+                        </td>
+                      </tr>
+                    ) : (
+                      rows.map((row) => (
+                        <tr key={row.id}>
+                          <td className="excel-row-num">{row.row_number}</td>
+                          {activeSheet.headers.map((h) => (
+                            <td key={h.key}>{row.row_data?.[h.key] ?? ''}</td>
+                          ))}
+                          <td>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-danger"
+                              title="Delete row"
+                              onClick={() => handleDeleteRow(row)}
+                            >
+                              <Icon name="trash" size={12} />
+                            </button>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              )}
             </div>
           </div>
         )}
@@ -644,6 +824,74 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
           onClose={() => setUploadTarget(undefined)}
           onImported={(sheetId) => loadSheets(sheetId)}
         />
+      )}
+
+      {showPopulateModal && (
+        <div className="modal-backdrop" onClick={() => setShowPopulateModal(false)}>
+          <div className="modal-box" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h2>Copy into Published Grades</h2>
+              <button className="btn btn-sm" onClick={() => setShowPopulateModal(false)}>
+                <Icon name="x" size={14} />
+              </button>
+            </div>
+            <form onSubmit={handlePopulatePublished}>
+              <div className="field">
+                <label htmlFor="src-sheet-select">Source Worksheet</label>
+                <select
+                  id="src-sheet-select"
+                  className="select"
+                  value={sourceSheetId}
+                  onChange={(e) => handleSourceSheetChange(e.target.value)}
+                >
+                  {importedSheets.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.display_name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {selectedSource && (
+                <div className="field">
+                  <label>Columns to Include</label>
+                  <div className="visibility-grid" style={{ maxHeight: 240, overflowY: 'auto' }}>
+                    {(selectedSource.headers || []).map((h) => {
+                      const checked = sourceColKeys.includes(h.key);
+                      return (
+                        <label key={h.key} className="vis-item">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() =>
+                              setSourceColKeys((prev) =>
+                                checked ? prev.filter((k) => k !== h.key) : [...prev, h.key]
+                              )
+                            }
+                          />
+                          <span>{h.label}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <div className="modal-foot">
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => setShowPopulateModal(false)}
+                >
+                  Cancel
+                </button>
+                <button className="btn btn-primary" disabled={populating}>
+                  {populating ? 'Copying...' : 'Load into Published Grades'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
     </div>
   );

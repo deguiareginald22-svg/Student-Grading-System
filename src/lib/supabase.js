@@ -1,19 +1,36 @@
 import { createClient } from '@supabase/supabase-js';
 
-const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || '';
-const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
+const rawUrl = (import.meta.env.VITE_SUPABASE_URL || '').trim().replace(/\/+$/, '');
+const supabaseUrl = rawUrl.replace(/\/rest\/v1$/i, '');
+const supabaseAnonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY || '').trim();
 
-export const isSupabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey);
+function isValidHttpUrl(str) {
+  try {
+    const u = new URL(str);
+    return u.protocol === 'https:' || u.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
 
-export const supabase = isSupabaseConfigured
-  ? createClient(supabaseUrl, supabaseAnonKey, {
+export const isSupabaseConfigured = Boolean(isValidHttpUrl(supabaseUrl) && supabaseAnonKey);
+
+let client = null;
+if (isSupabaseConfigured && typeof WebSocket !== 'undefined') {
+  try {
+    client = createClient(supabaseUrl, supabaseAnonKey, {
       auth: {
         persistSession: true,
         autoRefreshToken: true,
         detectSessionInUrl: false,
       },
-    })
-  : null;
+    });
+  } catch {
+    client = null;
+  }
+}
+
+export const supabase = client;
 
 /**
  * Deterministic internal email derived from a student's School ID.
@@ -57,11 +74,18 @@ export async function invokeFunction(name, payload, accessToken = null) {
     headers.Authorization = `Bearer ${accessToken}`;
   }
 
-  const res = await fetch(`${supabaseUrl}/functions/v1/${name}`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(payload),
-  });
+  let res;
+  try {
+    res = await fetch(`${supabaseUrl}/functions/v1/${name}`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    throw new Error(
+      `Could not reach Edge Function "${name}". Make sure the Supabase Edge Functions (admin-actions and student-activate) are deployed.`
+    );
+  }
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
