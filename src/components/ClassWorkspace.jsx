@@ -1,9 +1,11 @@
-import { useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { buildDefaultVisibility, exportActivationCodesXlsx } from '../lib/excel';
 import { invokeFunction, supabase } from '../lib/supabase';
-import { ExcelUploadModal } from './ExcelUploadModal';
 import { Icon } from './Icons';
+
+const ExcelUploadModal = lazy(() =>
+  import('./ExcelUploadModal').then((m) => ({ default: m.ExcelUploadModal }))
+);
 
 const CODES_TAB = '__activation_codes__';
 const inFlightCodesRequests = new Map();
@@ -206,6 +208,7 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
       const selectedHeaders = (srcSheet.headers || []).filter((h) =>
         sourceColKeys.includes(h.key)
       );
+      const { buildDefaultVisibility } = await import('../lib/excel');
       const visibleCols = buildDefaultVisibility(
         selectedHeaders,
         srcSheet.school_id_col,
@@ -388,12 +391,13 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
     }
   }
 
-  function handleExportCodes() {
+  async function handleExportCodes() {
     const printable = codesData.filter((r) => Boolean(r.activation_code));
     if (printable.length === 0) {
       setError('There are no pending activation codes to export in this class.');
       return;
     }
+    const { exportActivationCodesXlsx } = await import('../lib/excel');
     exportActivationCodesXlsx(currentClass?.name || 'Class', printable);
   }
 
@@ -687,7 +691,8 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
                     <button
                       type="button"
                       className="btn btn-sm"
-                      onClick={() =>
+                      onClick={async () => {
+                        const { buildDefaultVisibility } = await import('../lib/excel');
                         updateVisibleColumns(
                           activeSheet,
                           buildDefaultVisibility(
@@ -695,8 +700,8 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
                             activeSheet.school_id_col,
                             activeSheet.student_name_col
                           )
-                        )
-                      }
+                        );
+                      }}
                     >
                       Show Grade Columns
                     </button>
@@ -826,12 +831,14 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
       </section>
 
       {uploadTarget !== undefined && (
-        <ExcelUploadModal
-          classId={classId}
-          targetSheet={uploadTarget}
-          onClose={() => setUploadTarget(undefined)}
-          onImported={(sheetId) => loadSheets(sheetId)}
-        />
+        <Suspense fallback={null}>
+          <ExcelUploadModal
+            classId={classId}
+            targetSheet={uploadTarget}
+            onClose={() => setUploadTarget(undefined)}
+            onImported={(sheetId) => loadSheets(sheetId)}
+          />
+        </Suspense>
       )}
 
       {showPopulateModal && (

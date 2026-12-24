@@ -1,5 +1,7 @@
-import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { HashRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { AdminDashboard, AdminSettingsPage } from './components/AdminDashboard';
+import { AdminLayout } from './components/AdminLayout';
 import {
   ProfessorLoginPage,
   StudentActivationPage,
@@ -8,15 +10,6 @@ import {
 import { StudentDashboard } from './components/StudentDashboard';
 import { isSupabaseConfigured, supabase } from './lib/supabase';
 
-const AdminLayout = lazy(() =>
-  import('./components/AdminLayout').then((m) => ({ default: m.AdminLayout }))
-);
-const AdminDashboard = lazy(() =>
-  import('./components/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
-);
-const AdminSettingsPage = lazy(() =>
-  import('./components/AdminDashboard').then((m) => ({ default: m.AdminSettingsPage }))
-);
 const ClassWorkspace = lazy(() =>
   import('./components/ClassWorkspace').then((m) => ({ default: m.ClassWorkspace }))
 );
@@ -26,6 +19,7 @@ export default function App() {
   const [session, setSession] = useState(null);
   const [roleInfo, setRoleInfo] = useState(null);
   const [classes, setClasses] = useState([]);
+  const syncInFlightRef = useRef(null);
 
   const refreshClasses = useCallback(async () => {
     if (!supabase) return;
@@ -41,45 +35,55 @@ export default function App() {
       setInitializing(false);
       return null;
     }
-    try {
-      const {
-        data: { session: currentSession },
-      } = await supabase.auth.getSession();
-
-      setSession(currentSession);
-      if (!currentSession) {
-        setRoleInfo(null);
-        setClasses([]);
-        return null;
-      }
-
-      const { data: info, error } = await supabase.rpc('get_my_role');
-      if (error || !info || info.role === 'unauthorized' || info.role === 'anonymous') {
-        await supabase.auth.signOut();
-        setSession(null);
-        setRoleInfo(null);
-        return null;
-      }
-
-      if (info.role === 'student' && info.student?.status !== 'active') {
-        await supabase.auth.signOut();
-        setSession(null);
-        setRoleInfo(null);
-        return null;
-      }
-
-      setRoleInfo(info);
-      if (info.role === 'professor') {
-        await refreshClasses();
-      }
-      return info;
-    } catch {
-      setSession(null);
-      setRoleInfo(null);
-      return null;
-    } finally {
-      setInitializing(false);
+    if (syncInFlightRef.current) {
+      return syncInFlightRef.current;
     }
+
+    const promise = (async () => {
+      try {
+        const {
+          data: { session: currentSession },
+        } = await supabase.auth.getSession();
+
+        setSession(currentSession);
+        if (!currentSession) {
+          setRoleInfo(null);
+          setClasses([]);
+          return null;
+        }
+
+        const { data: info, error } = await supabase.rpc('get_my_role');
+        if (error || !info || info.role === 'unauthorized' || info.role === 'anonymous') {
+          await supabase.auth.signOut();
+          setSession(null);
+          setRoleInfo(null);
+          return null;
+        }
+
+        if (info.role === 'student' && info.student?.status !== 'active') {
+          await supabase.auth.signOut();
+          setSession(null);
+          setRoleInfo(null);
+          return null;
+        }
+
+        setRoleInfo(info);
+        if (info.role === 'professor') {
+          refreshClasses();
+        }
+        return info;
+      } catch {
+        setSession(null);
+        setRoleInfo(null);
+        return null;
+      } finally {
+        setInitializing(false);
+        syncInFlightRef.current = null;
+      }
+    })();
+
+    syncInFlightRef.current = promise;
+    return promise;
   }, [refreshClasses]);
 
   useEffect(() => {
@@ -88,12 +92,14 @@ export default function App() {
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((event) => {
+    } = supabase.auth.onAuthStateChange((event, nextSession) => {
       if (event === 'SIGNED_OUT') {
         setSession(null);
         setRoleInfo(null);
         setClasses([]);
-      } else if (event === 'TOKEN_REFRESHED' || event === 'SIGNED_IN') {
+      } else if (event === 'TOKEN_REFRESHED') {
+        setSession(nextSession);
+      } else if (event === 'SIGNED_IN') {
         syncSession();
       }
     });
