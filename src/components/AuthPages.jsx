@@ -128,10 +128,8 @@ export function StudentLoginPage({ onSessionUpdated }) {
       </form>
       <div className="auth-links">
         <div>
-          First time here? <Link to="/activate">Activate Account</Link>
-        </div>
-        <div>
-          Forgot your password? <Link to="/reactivate">Reactivate Account with New Code</Link>
+          First time or forgot password?{' '}
+          <Link to="/activate">Activate / Reset Password</Link>
         </div>
         <div>
           Instructor? <Link to="/professor-login">Professor Sign In</Link>
@@ -141,8 +139,7 @@ export function StudentLoginPage({ onSessionUpdated }) {
   );
 }
 
-export function StudentActivationPage({ mode = 'activate' }) {
-  const isRecovery = mode === 'reactivate';
+export function StudentActivationPage() {
   const [schoolId, setSchoolId] = useState('');
   const [activationCode, setActivationCode] = useState('');
   const [password, setPassword] = useState('');
@@ -172,7 +169,6 @@ export function StudentActivationPage({ mode = 'activate' }) {
     setLoading(true);
     try {
       const res = await invokeFunction('student-activate', {
-        mode,
         schoolId: schoolId.trim(),
         activationCode: activationCode.trim(),
         password,
@@ -190,12 +186,8 @@ export function StudentActivationPage({ mode = 'activate' }) {
 
   return (
     <AuthShell
-      title={isRecovery ? 'Reactivate Account' : 'Activate Student Account'}
-      subtitle={
-        isRecovery
-          ? 'Enter your School ID, replacement activation code from your professor, and new password.'
-          : 'Enter your School ID and the one-time activation code provided by your professor.'
-      }
+      title="Activate / Reset Password"
+      subtitle="Enter your School ID, the activation code from your professor, and your new password."
     >
       {error && <div className="alert alert-error">{error}</div>}
       {success && (
@@ -217,9 +209,7 @@ export function StudentActivationPage({ mode = 'activate' }) {
           />
         </div>
         <div className="field">
-          <label htmlFor="act-code">
-            {isRecovery ? 'New Activation Code' : 'One-Time Activation Code'}
-          </label>
+          <label htmlFor="act-code">Activation Code</label>
           <input
             id="act-code"
             className="input"
@@ -231,7 +221,7 @@ export function StudentActivationPage({ mode = 'activate' }) {
           />
         </div>
         <div className="field">
-          <label htmlFor="act-pass">{isRecovery ? 'New Password' : 'Create Password'}</label>
+          <label htmlFor="act-pass">New Password</label>
           <input
             id="act-pass"
             className="input"
@@ -256,11 +246,7 @@ export function StudentActivationPage({ mode = 'activate' }) {
           />
         </div>
         <button className="btn btn-primary" style={{ width: '100%' }} disabled={loading || !isSupabaseConfigured}>
-          {loading
-            ? 'Verifying...'
-            : isRecovery
-              ? 'Reactivate Account'
-              : 'Activate Account'}
+          {loading ? 'Verifying...' : 'Set Password & Activate'}
         </button>
       </form>
       <div className="auth-links">

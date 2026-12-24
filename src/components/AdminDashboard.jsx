@@ -207,11 +207,11 @@ export function AdminSettingsPage({ classes, refreshClasses, session }) {
     const acc = Array.isArray(stu.student_accounts)
       ? stu.student_accounts[0]
       : stu.student_accounts;
-    const isRecovery = acc?.status === 'active' || acc?.status === 'pending_reactivation';
+    const isActive = acc?.status === 'active' || acc?.status === 'pending_reactivation';
     if (
-      isRecovery &&
+      isActive &&
       !window.confirm(
-        `Generate a recovery code for ${stu.full_name} (${stu.school_id})? This will revoke existing sessions and require them to reactivate.`
+        `Generate a new activation code for ${stu.full_name} (${stu.school_id})? They will use it on Activate / Reset Password to set a new password.`
       )
     ) {
       return;
@@ -437,11 +437,7 @@ export function AdminSettingsPage({ classes, refreshClasses, session }) {
                             onClick={() => handleGenerateCode(stu)}
                           >
                             <Icon name="key" size={13} />
-                            <span>
-                              {status === 'active' || status === 'pending_reactivation'
-                                ? 'Recovery Code'
-                                : 'New Code'}
-                            </span>
+                            <span>New Activation Code</span>
                           </button>
                           <button
                             className={`btn btn-sm ${status === 'deactivated' ? 'btn-success' : 'btn-danger'}`}

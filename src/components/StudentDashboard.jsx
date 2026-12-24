@@ -2,6 +2,97 @@ import { useEffect, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import { Icon } from './Icons';
 
+function findSummaryField(fields, kind) {
+  if (!fields || fields.length === 0) return null;
+  const patterns =
+    kind === 'quizzes'
+      ? [/\btotal\b/i, /\baverage\b|\bavg\b/i, /\bscore\b|\bgrade\b/i]
+      : [/\btotal\b/i, /%|\bpercent/i, /\battendance\b/i, /\babsences?\b/i];
+
+  for (const rx of patterns) {
+    const match = fields.find((f) => rx.test(f.label) && String(f.value ?? '').trim() !== '');
+    if (match) return match;
+  }
+  return null;
+}
+
+function groupCardsByClass(cards) {
+  const byClass = new Map();
+  for (const card of cards) {
+    const key = card.class_id || card.sheet_id;
+    if (!byClass.has(key)) {
+      byClass.set(key, {
+        class_id: card.class_id,
+        class_name: card.class_name,
+        student_name: card.student_name,
+        mainSheets: [],
+        quizzesSheet: null,
+        attendanceSheet: null,
+      });
+    }
+    const group = byClass.get(key);
+    if (card.sheet_kind === 'quizzes') {
+      group.quizzesSheet = card;
+    } else if (card.sheet_kind === 'attendance') {
+      group.attendanceSheet = card;
+    } else {
+      group.mainSheets.push(card);
+    }
+  }
+  return Array.from(byClass.values());
+}
+
+function SheetAccordion({ title, sheet, kind }) {
+  const [open, setOpen] = useState(false);
+  const fields = sheet?.fields || [];
+  const summary = findSummaryField(fields, kind);
+
+  return (
+    <div className="grade-accordion">
+      <button
+        type="button"
+        className="grade-accordion-trigger"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <div className="grade-accordion-title">
+          <span>{title}</span>
+          <span className="muted" style={{ fontSize: '0.78rem' }}>
+            ({fields.length} {fields.length === 1 ? 'item' : 'items'})
+          </span>
+        </div>
+        <div className="grade-accordion-right">
+          {summary && (
+            <span className="badge badge-blue">
+              {summary.label}: {summary.value}
+            </span>
+          )}
+          <span className={`accordion-chevron ${open ? 'open' : ''}`} aria-hidden="true">
+            &#9662;
+          </span>
+        </div>
+      </button>
+
+      {open && (
+        <div className="grade-accordion-panel">
+          {fields.length > 0 ? (
+            fields.map((f, idx) => (
+              <div key={`${f.label}-${idx}`} className="grade-field-row">
+                <span className="grade-field-label">{f.label}</span>
+                <span className="grade-field-value">{f.value || '—'}</span>
+              </div>
+            ))
+          ) : (
+            <div className="muted" style={{ padding: '6px 0' }}>
+              No columns are currently visible.
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function StudentDashboard({ studentProfile, onLogout }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -31,7 +122,7 @@ export function StudentDashboard({ studentProfile, onLogout }) {
   }, []);
 
   const student = data.student || studentProfile;
-  const cards = data.cards || [];
+  const classGroups = groupCardsByClass(data.cards || []);
 
   return (
     <div className="student-shell">
@@ -53,9 +144,9 @@ export function StudentDashboard({ studentProfile, onLogout }) {
             <div className="student-id-row">
               <span className="muted">School ID:</span>
               <span className="badge badge-blue">{student?.school_id || '—'}</span>
-              {!loading && cards.length > 0 && (
+              {!loading && classGroups.length > 0 && (
                 <span className="badge badge-gray">
-                  {cards.length} {cards.length === 1 ? 'Class' : 'Classes'}
+                  {classGroups.length} {classGroups.length === 1 ? 'Class' : 'Classes'}
                 </span>
               )}
             </div>
@@ -68,7 +159,7 @@ export function StudentDashboard({ studentProfile, onLogout }) {
           <div className="card" style={{ padding: 24 }}>
             Loading your grade cards...
           </div>
-        ) : cards.length === 0 ? (
+        ) : classGroups.length === 0 ? (
           <div className="card" style={{ padding: 28, textAlign: 'center' }}>
             <h2 style={{ margin: '0 0 6px', fontSize: '1.1rem', color: 'var(--navy-900)' }}>
               No Grades Available Yet
@@ -79,26 +170,49 @@ export function StudentDashboard({ studentProfile, onLogout }) {
           </div>
         ) : (
           <div className="grade-cards-grid">
-            {cards.map((card) => (
-              <article key={card.sheet_id} className="card grade-card">
+            {classGroups.map((group) => (
+              <article key={group.class_id} className="card grade-card">
                 <div className="grade-card-head">
-                  <h2>{card.class_name}</h2>
+                  <h2>{group.class_name}</h2>
                   <div className="grade-card-meta">
-                    {card.sheet_name} &bull; {card.student_name}
+                    {group.mainSheets[0]?.sheet_name || 'Student Record'} &bull; {group.student_name}
                   </div>
                 </div>
                 <div className="grade-card-body">
-                  {card.fields && card.fields.length > 0 ? (
-                    card.fields.map((f, idx) => (
-                      <div key={`${f.label}-${idx}`} className="grade-field-row">
-                        <span className="grade-field-label">{f.label}</span>
-                        <span className="grade-field-value">{f.value || '—'}</span>
-                      </div>
-                    ))
-                  ) : (
-                    <div className="muted" style={{ padding: '8px 0' }}>
-                      No grade columns are currently visible for this worksheet.
+                  {group.mainSheets.map((sheet, sIdx) => (
+                    <div key={sheet.sheet_id}>
+                      {sIdx > 0 && (
+                        <div className="grade-subsheet-title">{sheet.sheet_name}</div>
+                      )}
+                      {sheet.fields && sheet.fields.length > 0 ? (
+                        sheet.fields.map((f, idx) => (
+                          <div key={`${f.label}-${idx}`} className="grade-field-row">
+                            <span className="grade-field-label">{f.label}</span>
+                            <span className="grade-field-value">{f.value || '—'}</span>
+                          </div>
+                        ))
+                      ) : (
+                        <div className="muted" style={{ padding: '8px 0' }}>
+                          No grade columns are currently visible for {sheet.sheet_name}.
+                        </div>
+                      )}
                     </div>
+                  ))}
+
+                  {group.quizzesSheet && (
+                    <SheetAccordion
+                      title={group.quizzesSheet.sheet_name || 'Quizzes'}
+                      sheet={group.quizzesSheet}
+                      kind="quizzes"
+                    />
+                  )}
+
+                  {group.attendanceSheet && (
+                    <SheetAccordion
+                      title={group.attendanceSheet.sheet_name || 'Attendance'}
+                      sheet={group.attendanceSheet}
+                      kind="attendance"
+                    />
                   )}
                 </div>
               </article>

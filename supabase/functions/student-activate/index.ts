@@ -74,10 +74,7 @@ Deno.serve(async (req) => {
   }
 
   try {
-    const { mode, schoolId, activationCode, password } = await req.json();
-    if (mode !== 'activate' && mode !== 'reactivate') {
-      return jsonResponse({ error: 'Invalid activation mode' }, 400);
-    }
+    const { schoolId, activationCode, password } = await req.json();
 
     const cleanId = String(schoolId ?? '').trim();
     const cleanCode = normalizeCode(String(activationCode ?? ''));
@@ -136,34 +133,6 @@ Deno.serve(async (req) => {
       );
     }
 
-    if (mode === 'activate') {
-      if (account.status === 'active') {
-        return jsonResponse(
-          { error: 'This account is already active. Please log in with your School ID and password.' },
-          409
-        );
-      }
-      if (account.status === 'pending_reactivation') {
-        return jsonResponse(
-          { error: 'This account requires reactivation. Please use the Reactivate Account page.' },
-          409
-        );
-      }
-    } else {
-      if (account.status === 'not_activated') {
-        return jsonResponse(
-          { error: 'This account has not been activated yet. Please use Activate Account.' },
-          409
-        );
-      }
-      if (account.status !== 'pending_reactivation') {
-        return jsonResponse(
-          { error: 'Account recovery has not been requested for this School ID.' },
-          400
-        );
-      }
-    }
-
     const codeHash = await sha256Hex(cleanCode);
     const nowIso = new Date().toISOString();
 
@@ -204,7 +173,7 @@ Deno.serve(async (req) => {
     const internalEmail = schoolIdToInternalEmail(student.school_id);
     let authUserId = account.auth_user_id as string | null;
 
-    if (mode === 'activate' && !authUserId) {
+    if (!authUserId) {
       const { data: created, error: createErr } = await admin.auth.admin.createUser({
         email: internalEmail,
         password: rawPassword,
@@ -220,7 +189,6 @@ Deno.serve(async (req) => {
       });
 
       if (createErr || !created.user) {
-        // Rollback code consumption if user creation fails unexpectedly
         await admin
           .from('activation_codes')
           .update({ used_at: null })
@@ -228,7 +196,7 @@ Deno.serve(async (req) => {
         return jsonResponse({ error: 'Could not activate account. Please try again.' }, 500);
       }
       authUserId = created.user.id;
-    } else if (authUserId) {
+    } else {
       const { error: updateErr } = await admin.auth.admin.updateUserById(authUserId, {
         email: internalEmail,
         password: rawPassword,
@@ -239,24 +207,6 @@ Deno.serve(async (req) => {
         return jsonResponse({ error: 'Could not update password. Please contact your professor.' }, 500);
       }
       await admin.auth.admin.signOut(authUserId, 'global');
-    } else {
-      const { data: created, error: createErr } = await admin.auth.admin.createUser({
-        email: internalEmail,
-        password: rawPassword,
-        email_confirm: true,
-        user_metadata: {
-          full_name: student.full_name,
-          school_id: student.school_id,
-        },
-        app_metadata: {
-          role: 'student',
-          student_id: student.id,
-        },
-      });
-      if (createErr || !created.user) {
-        return jsonResponse({ error: 'Could not reactivate account.' }, 500);
-      }
-      authUserId = created.user.id;
     }
 
     await admin
@@ -272,10 +222,7 @@ Deno.serve(async (req) => {
 
     return jsonResponse({
       ok: true,
-      message:
-        mode === 'activate'
-          ? 'Account activated! You can now log in with your School ID and password.'
-          : 'Account reactivated with your new password. You can now log in.',
+      message: 'Your password is set and your account is active. You can now sign in.',
     });
   } catch (err) {
     console.error(err);

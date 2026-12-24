@@ -10,12 +10,32 @@ const ExcelUploadModal = lazy(() =>
 const CODES_TAB = '__activation_codes__';
 const inFlightCodesRequests = new Map();
 
+const BUILTIN_SHEETS = [
+  { kind: 'published', defaultName: 'Published Grades', sortOrder: -3 },
+  { kind: 'attendance', defaultName: 'Attendance Worksheet', sortOrder: -2 },
+  { kind: 'quizzes', defaultName: 'Quizzes Worksheet', sortOrder: -1 },
+];
+
+const BUILTIN_KINDS = new Set(BUILTIN_SHEETS.map((b) => b.kind));
+
 const STATUS_BADGE = {
   active: { label: 'Activated', cls: 'badge-green' },
   not_activated: { label: 'Pending Activation', cls: 'badge-gray' },
-  pending_reactivation: { label: 'Pending Reactivation', cls: 'badge-amber' },
+  pending_reactivation: { label: 'Pending Reset', cls: 'badge-amber' },
   deactivated: { label: 'Deactivated', cls: 'badge-red' },
 };
+
+function colLetterFromHeader(h, idx) {
+  const m = /^col_(\d+)$/.exec(h?.key || '');
+  const n = m ? Number(m[1]) : idx;
+  let s = '';
+  let num = n;
+  while (num >= 0) {
+    s = String.fromCharCode((num % 26) + 65) + s;
+    num = Math.floor(num / 26) - 1;
+  }
+  return s;
+}
 
 export function ClassWorkspace({ classes, refreshClasses, session }) {
   const { classId } = useParams();
@@ -31,8 +51,11 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
 
   const [showVisibility, setShowVisibility] = useState(false);
   const [uploadTarget, setUploadTarget] = useState(undefined); // undefined=closed, null=new, sheetObj=replace
-  const [showPopulateModal, setShowPopulateModal] = useState(false);
+
+  const [populateTarget, setPopulateTarget] = useState(null); // target built-in sheet obj
   const [sourceSheetId, setSourceSheetId] = useState('');
+  const [rangeStartIdx, setRangeStartIdx] = useState(0);
+  const [rangeEndIdx, setRangeEndIdx] = useState(0);
   const [sourceColKeys, setSourceColKeys] = useState([]);
   const [populating, setPopulating] = useState(false);
 
@@ -47,7 +70,7 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
     setLoadingSheets(true);
     setError('');
     try {
-      let { data, error: fetchErr } = await supabase
+      const { data, error: fetchErr } = await supabase
         .from('class_sheets')
         .select('*')
         .eq('class_id', classId)
@@ -57,25 +80,29 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
       if (fetchErr) throw fetchErr;
       let list = data || [];
 
-      // Ensure the built-in first sheet ("Published Grades") exists for every class
-      if (!list.some((s) => s.sheet_kind === 'published')) {
-        const { data: createdPub, error: pubErr } = await supabase
-          .from('class_sheets')
-          .insert({
-            class_id: classId,
-            original_sheet_name: 'Published Grades',
-            display_name: 'Published Grades',
-            headers: [],
-            visible_columns: {},
-            sheet_kind: 'published',
-            is_student_display_sheet: true,
-            sort_order: -1,
-          })
-          .select('*')
-          .single();
+      const missingBuiltins = BUILTIN_SHEETS.filter(
+        (b) => !list.some((s) => s.sheet_kind === b.kind)
+      );
 
-        if (!pubErr && createdPub) {
-          list = [createdPub, ...list];
+      if (missingBuiltins.length > 0) {
+        const { data: created, error: insErr } = await supabase
+          .from('class_sheets')
+          .insert(
+            missingBuiltins.map((b) => ({
+              class_id: classId,
+              original_sheet_name: b.defaultName,
+              display_name: b.defaultName,
+              headers: [],
+              visible_columns: {},
+              sheet_kind: b.kind,
+              is_student_display_sheet: true,
+              sort_order: b.sortOrder,
+            }))
+          )
+          .select('*');
+
+        if (!insErr && created) {
+          list = [...created, ...list].sort((a, b) => a.sort_order - b.sort_order);
         }
       }
 
@@ -111,8 +138,10 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
     loadSheets();
   }, [classId]);
 
-  const publishedSheet = sheets.find((s) => s.sheet_kind === 'published') || null;
-  const importedSheets = sheets.filter((s) => s.sheet_kind !== 'published');
+  const builtinSheets = BUILTIN_SHEETS.map((b) =>
+    sheets.find((s) => s.sheet_kind === b.kind)
+  ).filter(Boolean);
+  const importedSheets = sheets.filter((s) => !BUILTIN_KINDS.has(s.sheet_kind));
   const activeSheet = sheets.find((s) => s.id === activeTab) || null;
 
   useEffect(() => {
@@ -172,26 +201,49 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
     }
   }, [activeTab, classId]);
 
-  function openPopulateFromSheet() {
-    const first = importedSheets[0];
-    setSourceSheetId(first?.id || '');
-    setSourceColKeys(first ? (first.headers || []).map((h) => h.key) : []);
-    setShowPopulateModal(true);
+  function applySourceRange(srcSheet, startIdx, endIdx) {
+    const headers = srcSheet?.headers || [];
+    if (headers.length === 0) {
+      setRangeStartIdx(0);
+      setRangeEndIdx(0);
+      setSourceColKeys([]);
+      return;
+    }
+    const lo = Math.max(0, Math.min(startIdx, endIdx, headers.length - 1));
+    const hi = Math.min(headers.length - 1, Math.max(startIdx, endIdx));
+    setRangeStartIdx(lo);
+    setRangeEndIdx(hi);
+    setSourceColKeys(headers.slice(lo, hi + 1).map((h) => h.key));
+  }
+
+  function openPopulateFromSheet(targetSheet) {
+    // Pick the best matching source sheet for Attendance or Quizzes if one exists
+    let preferred = importedSheets[0];
+    if (targetSheet?.sheet_kind === 'attendance') {
+      preferred =
+        importedSheets.find((s) => /attendance/i.test(s.display_name)) || preferred;
+    } else if (targetSheet?.sheet_kind === 'quizzes') {
+      preferred =
+        importedSheets.find((s) => /quiz/i.test(s.display_name)) || preferred;
+    }
+    setPopulateTarget(targetSheet);
+    setSourceSheetId(preferred?.id || '');
+    applySourceRange(preferred, 0, (preferred?.headers?.length || 1) - 1);
   }
 
   function handleSourceSheetChange(nextId) {
     setSourceSheetId(nextId);
     const src = importedSheets.find((s) => s.id === nextId);
-    setSourceColKeys(src ? (src.headers || []).map((h) => h.key) : []);
+    applySourceRange(src, 0, (src?.headers?.length || 1) - 1);
   }
 
-  async function handlePopulatePublished(e) {
+  async function handlePopulateTarget(e) {
     e.preventDefault();
-    if (!publishedSheet || !sourceSheetId) return;
+    if (!populateTarget || !sourceSheetId) return;
     const srcSheet = importedSheets.find((s) => s.id === sourceSheetId);
     if (!srcSheet) return;
     if (sourceColKeys.length === 0) {
-      setError('Select at least one column to copy into Published Grades.');
+      setError(`Select at least one column to copy into ${populateTarget.display_name}.`);
       return;
     }
 
@@ -240,9 +292,9 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
 
       await supabase.rpc('import_class_sheet', {
         p_class_id: classId,
-        p_sheet_id: publishedSheet.id,
+        p_sheet_id: populateTarget.id,
         p_original_sheet_name: srcSheet.display_name,
-        p_display_name: publishedSheet.display_name,
+        p_display_name: populateTarget.display_name,
         p_headers: selectedHeaders,
         p_visible_columns: visibleCols,
         p_school_id_col: srcSheet.school_id_col || '',
@@ -250,14 +302,16 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
         p_rows: payloadRows,
         p_filename: `Copied from ${srcSheet.display_name}`,
         p_storage_path: null,
-        p_sheet_kind: 'published',
+        p_sheet_kind: populateTarget.sheet_kind,
       });
 
-      setShowPopulateModal(false);
-      setMsg(`Loaded "${srcSheet.display_name}" into Published Grades.`);
-      await loadSheets(publishedSheet.id);
+      const targetId = populateTarget.id;
+      const targetName = populateTarget.display_name;
+      setPopulateTarget(null);
+      setMsg(`Loaded columns from "${srcSheet.display_name}" into ${targetName}.`);
+      await loadSheets(targetId);
     } catch (err) {
-      setError(err.message || 'Could not populate Published Grades.');
+      setError(err.message || 'Could not copy columns into worksheet.');
     } finally {
       setPopulating(false);
     }
@@ -369,12 +423,12 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
     setRows((prev) => prev.filter((r) => r.id !== row.id));
   }
 
-  async function handleGenerateRecovery(studentRow) {
+  async function handleGenerateCode(studentRow) {
     const isActive = studentRow.status === 'active' || studentRow.status === 'pending_reactivation';
     if (
       isActive &&
       !window.confirm(
-        `Generate a new recovery activation code for ${studentRow.full_name} (${studentRow.school_id})? Existing sessions will be revoked.`
+        `Generate a new activation code for ${studentRow.full_name} (${studentRow.school_id})? They will use it on Activate / Reset Password to set a new password.`
       )
     ) {
       return;
@@ -410,6 +464,7 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
   }
 
   const selectedSource = importedSheets.find((s) => s.id === sourceSheetId) || null;
+  const isActiveBuiltin = activeSheet && BUILTIN_KINDS.has(activeSheet.sheet_kind);
 
   return (
     <div>
@@ -439,25 +494,26 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
       {msg && <div className="alert alert-success">{msg}</div>}
 
       <section className="card" style={{ overflow: 'hidden' }}>
-        {/* Worksheet Tabs: [Published Grades] [Student Activation Codes] | [Uploaded Sheets...] [+] */}
+        {/* Worksheet Tabs: [Published Grades] [Attendance Worksheet] [Quizzes Worksheet] [Student Activation Codes] | [Uploaded Sheets...] [+] */}
         <div className="sheet-tabs-bar">
-          {publishedSheet && (
+          {builtinSheets.map((s) => (
             <button
+              key={s.id}
               type="button"
-              className={`sheet-tab ${activeTab === publishedSheet.id ? 'active' : ''}`}
+              className={`sheet-tab ${activeTab === s.id ? 'active' : ''}`}
               onClick={() => {
-                setActiveTab(publishedSheet.id);
+                setActiveTab(s.id);
                 setMsg('');
               }}
             >
-              <span>{publishedSheet.display_name}</span>
-              {publishedSheet.is_student_display_sheet && (
+              <span>{s.display_name}</span>
+              {s.is_student_display_sheet && (
                 <span className="badge badge-green" style={{ fontSize: '0.68rem', padding: '1px 6px' }}>
                   Live
                 </span>
               )}
             </button>
-          )}
+          ))}
 
           <button
             type="button"
@@ -509,7 +565,7 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
               <div>
                 <strong>Student Activation Codes</strong>
                 <div className="muted">
-                  Student list and one-time activation codes for this class. Existing valid codes are preserved.
+                  Student list and one-time activation codes. Click New Code anytime a student needs to activate or forgot their password.
                 </div>
               </div>
               <button
@@ -563,18 +619,16 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
                               <span className="code-pill">{row.activation_code}</span>
                             ) : (
                               <span className="muted">
-                                {row.status === 'active' ? 'Already activated' : '—'}
+                                {row.status === 'active' ? 'Active (click New Code to reset)' : '—'}
                               </span>
                             )}
                           </td>
                           <td>
                             <button
                               className="btn btn-sm"
-                              onClick={() => handleGenerateRecovery(row)}
+                              onClick={() => handleGenerateCode(row)}
                             >
-                              {row.status === 'active' || row.status === 'pending_reactivation'
-                                ? 'Recovery Code'
-                                : 'Regenerate'}
+                              New Code
                             </button>
                           </td>
                         </tr>
@@ -602,7 +656,15 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
                 <strong>{activeSheet.display_name}</strong>
                 {activeSheet.sheet_kind === 'published' ? (
                   <span className="muted" style={{ marginLeft: 8 }}>
-                    (Columns &amp; rows shown to students)
+                    (Main grades shown directly on student cards)
+                  </span>
+                ) : activeSheet.sheet_kind === 'attendance' ? (
+                  <span className="muted" style={{ marginLeft: 8 }}>
+                    (Shown in the Attendance dropdown on student cards)
+                  </span>
+                ) : activeSheet.sheet_kind === 'quizzes' ? (
+                  <span className="muted" style={{ marginLeft: 8 }}>
+                    (Shown in the Quizzes dropdown on student cards)
                   </span>
                 ) : (
                   activeSheet.original_sheet_name !== activeSheet.display_name && (
@@ -623,12 +685,12 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
                   <span>Publish to Students</span>
                 </label>
 
-                {activeSheet.sheet_kind === 'published' && importedSheets.length > 0 && (
+                {isActiveBuiltin && importedSheets.length > 0 && (
                   <button
                     className="btn btn-sm btn-primary"
-                    onClick={openPopulateFromSheet}
+                    onClick={() => openPopulateFromSheet(activeSheet)}
                   >
-                    Copy from Uploaded Sheet
+                    Copy Range from Sheet
                   </button>
                 )}
 
@@ -657,7 +719,7 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
                   Rename
                 </button>
 
-                {activeSheet.sheet_kind !== 'published' && (
+                {!isActiveBuiltin && (
                   <button
                     className="btn btn-sm btn-danger"
                     onClick={() => handleDeleteSheet(activeSheet)}
@@ -746,17 +808,23 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
               {!activeSheet.headers || activeSheet.headers.length === 0 ? (
                 <div style={{ padding: 32, textAlign: 'center' }}>
                   <p className="muted" style={{ marginBottom: 12 }}>
-                    {activeSheet.sheet_kind === 'published'
-                      ? 'This Published Grades sheet is empty. Upload an Excel sheet directly or copy columns from any uploaded worksheet.'
+                    {isActiveBuiltin
+                      ? `This ${activeSheet.display_name} tab is empty. Upload an Excel workbook first, then copy any column range (e.g. Column A – Column Z) into here.`
                       : 'No columns found in this worksheet.'}
                   </p>
                   <div className="toolbar-group" style={{ justifyContent: 'center' }}>
-                    {activeSheet.sheet_kind === 'published' && importedSheets.length > 0 && (
-                      <button className="btn btn-primary" onClick={openPopulateFromSheet}>
-                        Copy from Uploaded Sheet
+                    {isActiveBuiltin && importedSheets.length > 0 && (
+                      <button
+                        className="btn btn-primary"
+                        onClick={() => openPopulateFromSheet(activeSheet)}
+                      >
+                        Copy Range from Uploaded Sheet
                       </button>
                     )}
-                    <button className="btn btn-primary" onClick={() => setUploadTarget(null)}>
+                    <button
+                      className={importedSheets.length > 0 ? 'btn' : 'btn btn-primary'}
+                      onClick={() => setUploadTarget(null)}
+                    >
                       <Icon name="upload" size={15} />
                       <span>Upload Excel File (Multiple Sheets)</span>
                     </button>
@@ -841,16 +909,16 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
         </Suspense>
       )}
 
-      {showPopulateModal && (
-        <div className="modal-backdrop" onClick={() => setShowPopulateModal(false)}>
+      {populateTarget && (
+        <div className="modal-backdrop" onClick={() => setPopulateTarget(null)}>
           <div className="modal-box" onClick={(e) => e.stopPropagation()}>
             <div className="modal-head">
-              <h2>Copy into Published Grades</h2>
-              <button className="btn btn-sm" onClick={() => setShowPopulateModal(false)}>
+              <h2>Copy Range into {populateTarget.display_name}</h2>
+              <button className="btn btn-sm" onClick={() => setPopulateTarget(null)}>
                 <Icon name="x" size={14} />
               </button>
             </div>
-            <form onSubmit={handlePopulatePublished}>
+            <form onSubmit={handlePopulateTarget}>
               <div className="field">
                 <label htmlFor="src-sheet-select">Source Worksheet</label>
                 <select
@@ -867,41 +935,102 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
                 </select>
               </div>
 
-              {selectedSource && (
-                <div className="field">
-                  <label>Columns to Include</label>
-                  <div className="visibility-grid" style={{ maxHeight: 240, overflowY: 'auto' }}>
-                    {(selectedSource.headers || []).map((h) => {
-                      const checked = sourceColKeys.includes(h.key);
-                      return (
-                        <label key={h.key} className="vis-item">
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() =>
-                              setSourceColKeys((prev) =>
-                                checked ? prev.filter((k) => k !== h.key) : [...prev, h.key]
-                              )
-                            }
-                          />
-                          <span>{h.label}</span>
-                        </label>
-                      );
-                    })}
+              {selectedSource && (selectedSource.headers || []).length > 0 && (
+                <>
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: '1fr 1fr',
+                      gap: 10,
+                      marginBottom: 12,
+                    }}
+                  >
+                    <div className="field" style={{ marginBottom: 0 }}>
+                      <label htmlFor="range-start">From Column</label>
+                      <select
+                        id="range-start"
+                        className="select"
+                        value={rangeStartIdx}
+                        onChange={(e) =>
+                          applySourceRange(
+                            selectedSource,
+                            Number(e.target.value),
+                            rangeEndIdx
+                          )
+                        }
+                      >
+                        {selectedSource.headers.map((h, idx) => (
+                          <option key={h.key} value={idx}>
+                            Col {colLetterFromHeader(h, idx)}: {h.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="field" style={{ marginBottom: 0 }}>
+                      <label htmlFor="range-end">To Column</label>
+                      <select
+                        id="range-end"
+                        className="select"
+                        value={rangeEndIdx}
+                        onChange={(e) =>
+                          applySourceRange(
+                            selectedSource,
+                            rangeStartIdx,
+                            Number(e.target.value)
+                          )
+                        }
+                      >
+                        {selectedSource.headers.map((h, idx) => (
+                          <option key={h.key} value={idx}>
+                            Col {colLetterFromHeader(h, idx)}: {h.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                   </div>
-                </div>
+
+                  <div className="field">
+                    <label>
+                      Columns Included ({sourceColKeys.length} selected)
+                    </label>
+                    <div className="visibility-grid" style={{ maxHeight: 220, overflowY: 'auto' }}>
+                      {selectedSource.headers.map((h, idx) => {
+                        const checked = sourceColKeys.includes(h.key);
+                        return (
+                          <label key={h.key} className="vis-item">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                setSourceColKeys((prev) =>
+                                  checked
+                                    ? prev.filter((k) => k !== h.key)
+                                    : [...prev, h.key]
+                                )
+                              }
+                            />
+                            <span>
+                              <strong>{colLetterFromHeader(h, idx)}</strong>: {h.label}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </>
               )}
 
               <div className="modal-foot">
                 <button
                   type="button"
                   className="btn"
-                  onClick={() => setShowPopulateModal(false)}
+                  onClick={() => setPopulateTarget(null)}
                 >
                   Cancel
                 </button>
                 <button className="btn btn-primary" disabled={populating}>
-                  {populating ? 'Copying...' : 'Load into Published Grades'}
+                  {populating ? 'Copying...' : `Load into ${populateTarget.display_name}`}
                 </button>
               </div>
             </form>

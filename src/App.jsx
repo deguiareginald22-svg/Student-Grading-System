@@ -152,21 +152,13 @@ export default function App() {
         <Route
           path="/activate"
           element={
-            isStudent ? (
-              <Navigate to="/student" replace />
-            ) : (
-              <StudentActivationPage mode="activate" />
-            )
+            isStudent ? <Navigate to="/student" replace /> : <StudentActivationPage />
           }
         />
         <Route
           path="/reactivate"
           element={
-            isStudent ? (
-              <Navigate to="/student" replace />
-            ) : (
-              <StudentActivationPage mode="reactivate" />
-            )
+            isStudent ? <Navigate to="/student" replace /> : <StudentActivationPage />
           }
         />
         <Route

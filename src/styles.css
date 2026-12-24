@@ -394,6 +394,75 @@ textarea {
   overflow-wrap: anywhere;
 }
 
+.grade-subsheet-title {
+  margin: 12px 0 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  font-size: 0.8rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--navy-800);
+}
+
+.grade-accordion {
+  margin-top: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: #f8fafc;
+}
+
+.grade-accordion-trigger {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border: none;
+  background: #f1f5f9;
+  color: var(--navy-900);
+  font-size: 0.88rem;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+
+.grade-accordion-trigger:hover {
+  background: #e7eef6;
+}
+
+.grade-accordion-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.grade-accordion-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.accordion-chevron {
+  display: inline-block;
+  font-size: 0.9rem;
+  transition: transform 0.15s ease;
+}
+
+.accordion-chevron.open {
+  transform: rotate(180deg);
+}
+
+.grade-accordion-panel {
+  padding: 6px 12px 10px;
+  background: #fff;
+  border-top: 1px solid var(--border);
+}
+
 /* Admin Layout */
 .admin-shell {
   min-height: 100vh;

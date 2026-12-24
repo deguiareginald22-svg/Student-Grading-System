@@ -55,7 +55,7 @@ CREATE TABLE IF NOT EXISTS public.class_sheets (
   student_name_col TEXT NOT NULL DEFAULT '',
   is_student_display_sheet BOOLEAN NOT NULL DEFAULT FALSE,
   sheet_kind TEXT NOT NULL DEFAULT 'imported'
-    CHECK (sheet_kind IN ('published', 'imported')),
+    CHECK (sheet_kind IN ('published', 'attendance', 'quizzes', 'imported')),
   sort_order INT NOT NULL DEFAULT 0,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -321,6 +321,7 @@ BEGIN
       c.id AS class_id,
       c.name AS class_name,
       cs.display_name AS sheet_name,
+      cs.sheet_kind,
       cs.headers,
       cs.visible_columns,
       gr.row_data,
@@ -357,6 +358,7 @@ BEGIN
         'class_id', v_rec.class_id,
         'class_name', v_rec.class_name,
         'sheet_name', v_rec.sheet_name,
+        'sheet_kind', v_rec.sheet_kind,
         'student_name', v_student.full_name,
         'fields', v_fields,
         'updated_at', v_rec.updated_at
@@ -405,7 +407,10 @@ DECLARE
   v_merged_visible JSONB;
   v_h JSONB;
   v_key TEXT;
-  v_kind TEXT := CASE WHEN p_sheet_kind = 'published' THEN 'published' ELSE 'imported' END;
+  v_kind TEXT := CASE
+    WHEN p_sheet_kind IN ('published', 'attendance', 'quizzes') THEN p_sheet_kind
+    ELSE 'imported'
+  END;
 BEGIN
   IF NOT public.is_professor() THEN
     RAISE EXCEPTION 'Unauthorized: professor access required';
