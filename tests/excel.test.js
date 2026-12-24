@@ -183,10 +183,25 @@ describe('Quiz and Attendance accordion formatters', () => {
 
     const summary = summarizeAttendanceFields(visibleFields);
     expect(summary.rows).toEqual([
-      { label: 'July', value: '7 / 8 days' },
-      { label: 'August', value: '8 / 8 days' },
-      { label: 'September', value: '1 / 1 day' },
+      { label: 'July', attended: 7, days: 8, value: '7 / 8 days' },
+      { label: 'August', attended: 8, days: 8, value: '8 / 8 days' },
+      { label: 'September', attended: 1, days: 1, value: '1 / 1 day' },
     ]);
     expect(summary.summary).toBe('16 / 17 days');
+  });
+
+  it('counts blank day cells inside a month span up to the next month header', () => {
+    const summary = summarizeAttendanceFields([
+      { label: 'July', value: 'TRUE' },
+      { label: 'Column E', value: '' },
+      { label: 'Column F', value: 'TRUE' },
+      { label: 'August', value: 'TRUE' },
+      { label: 'Column H', value: 'FALSE' },
+    ]);
+    expect(summary.rows).toEqual([
+      { label: 'July', attended: 2, days: 3, value: '2 / 3 days' },
+      { label: 'August', attended: 1, days: 2, value: '1 / 2 days' },
+    ]);
+    expect(summary.summary).toBe('3 / 5 days');
   });
 });

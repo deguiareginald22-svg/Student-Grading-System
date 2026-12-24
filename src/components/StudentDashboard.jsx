@@ -19,6 +19,16 @@ function findQuizSummary(formattedRows) {
   return '';
 }
 
+function resolveSheetKind(card) {
+  if (card.sheet_kind === 'quizzes' || card.sheet_kind === 'attendance' || card.sheet_kind === 'published') {
+    return card.sheet_kind;
+  }
+  const name = card.sheet_name || '';
+  if (/quiz/i.test(name)) return 'quizzes';
+  if (/attendance/i.test(name)) return 'attendance';
+  return 'published';
+}
+
 function groupCardsByClass(cards) {
   const byClass = new Map();
   for (const card of cards) {
@@ -34,9 +44,10 @@ function groupCardsByClass(cards) {
       });
     }
     const group = byClass.get(key);
-    if (card.sheet_kind === 'quizzes') {
+    const kind = resolveSheetKind(card);
+    if (kind === 'quizzes') {
       group.quizzesSheet = card;
-    } else if (card.sheet_kind === 'attendance') {
+    } else if (kind === 'attendance') {
       group.attendanceSheet = card;
     } else {
       group.mainSheets.push(card);
@@ -63,6 +74,8 @@ function SheetAccordion({ title, sheet, kind }) {
     rows = rawFields.map((f) => ({ label: f.label, value: f.value, pct: '' }));
   }
 
+  const hasPercentages = kind === 'quizzes' && rows.some((r) => Boolean(r.pct));
+
   return (
     <div className="grade-accordion">
       <button
@@ -74,7 +87,15 @@ function SheetAccordion({ title, sheet, kind }) {
         <div className="grade-accordion-title">
           <span>{title}</span>
           <span className="muted" style={{ fontSize: '0.78rem' }}>
-            ({rows.length} {kind === 'attendance' ? (rows.length === 1 ? 'month' : 'months') : (rows.length === 1 ? 'item' : 'items')})
+            ({rows.length}{' '}
+            {kind === 'attendance'
+              ? rows.length === 1
+                ? 'month'
+                : 'months'
+              : rows.length === 1
+                ? 'item'
+                : 'items'}
+            )
           </span>
         </div>
         <div className="grade-accordion-right">
@@ -87,7 +108,29 @@ function SheetAccordion({ title, sheet, kind }) {
 
       {open && (
         <div className="grade-accordion-panel">
-          {rows.length > 0 ? (
+          {rows.length === 0 ? (
+            <div className="muted" style={{ padding: '6px 0' }}>
+              No columns are currently visible.
+            </div>
+          ) : kind === 'quizzes' && hasPercentages ? (
+            <div className="quiz-breakdown">
+              <div className="quiz-breakdown-head">
+                <span>Quiz</span>
+                <span>Score</span>
+                <span>Percentage</span>
+              </div>
+              {rows.map((r, idx) => (
+                <div
+                  key={`${r.label}-${idx}`}
+                  className={`quiz-breakdown-row ${/\btotal\b/i.test(r.label) ? 'is-total' : ''}`}
+                >
+                  <span className="grade-field-label">{r.label}</span>
+                  <span className="grade-field-value">{r.value || '—'}</span>
+                  <span className="grade-field-value">{r.pct || '—'}</span>
+                </div>
+              ))}
+            </div>
+          ) : (
             rows.map((r, idx) => (
               <div key={`${r.label}-${idx}`} className="grade-field-row">
                 <span className="grade-field-label">{r.label}</span>
@@ -101,10 +144,6 @@ function SheetAccordion({ title, sheet, kind }) {
                 </span>
               </div>
             ))
-          ) : (
-            <div className="muted" style={{ padding: '6px 0' }}>
-              No columns are currently visible.
-            </div>
           )}
         </div>
       )}
@@ -189,53 +228,67 @@ export function StudentDashboard({ studentProfile, onLogout }) {
           </div>
         ) : (
           <div className="grade-cards-grid">
-            {classGroups.map((group) => (
-              <article key={group.class_id} className="card grade-card">
-                <div className="grade-card-head">
-                  <h2>{group.class_name}</h2>
-                  <div className="grade-card-meta">
-                    {group.mainSheets[0]?.sheet_name || 'Student Record'} &bull; {group.student_name}
-                  </div>
-                </div>
-                <div className="grade-card-body">
-                  {group.mainSheets.map((sheet, sIdx) => (
-                    <div key={sheet.sheet_id}>
-                      {sIdx > 0 && (
-                        <div className="grade-subsheet-title">{sheet.sheet_name}</div>
-                      )}
-                      {sheet.fields && sheet.fields.length > 0 ? (
-                        sheet.fields.map((f, idx) => (
-                          <div key={`${f.label}-${idx}`} className="grade-field-row">
-                            <span className="grade-field-label">{f.label}</span>
-                            <span className="grade-field-value">{f.value || '—'}</span>
-                          </div>
-                        ))
-                      ) : (
-                        <div className="muted" style={{ padding: '8px 0' }}>
-                          No grade columns are currently visible for {sheet.sheet_name}.
-                        </div>
-                      )}
+            {classGroups.map((group) => {
+              const hasVisibleMain = group.mainSheets.some(
+                (s) => s.fields && s.fields.length > 0
+              );
+              const hasAccordions = Boolean(group.quizzesSheet || group.attendanceSheet);
+
+              return (
+                <article key={group.class_id} className="card grade-card">
+                  <div className="grade-card-head">
+                    <h2>{group.class_name}</h2>
+                    <div className="grade-card-meta">
+                      {group.mainSheets[0]?.sheet_name || 'Student Record'} &bull;{' '}
+                      {group.student_name}
                     </div>
-                  ))}
+                  </div>
+                  <div className="grade-card-body">
+                    {group.mainSheets.map((sheet, sIdx) => {
+                      const fields = sheet.fields || [];
+                      if (fields.length === 0 && hasAccordions && !hasVisibleMain) {
+                        return null;
+                      }
+                      return (
+                        <div key={sheet.sheet_id}>
+                          {sIdx > 0 && (
+                            <div className="grade-subsheet-title">{sheet.sheet_name}</div>
+                          )}
+                          {fields.length > 0 ? (
+                            fields.map((f, idx) => (
+                              <div key={`${f.label}-${idx}`} className="grade-field-row">
+                                <span className="grade-field-label">{f.label}</span>
+                                <span className="grade-field-value">{f.value || '—'}</span>
+                              </div>
+                            ))
+                          ) : (
+                            <div className="muted" style={{ padding: '8px 0' }}>
+                              No grade columns are currently visible for {sheet.sheet_name}.
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
 
-                  {group.quizzesSheet && (
-                    <SheetAccordion
-                      title={group.quizzesSheet.sheet_name || 'Quizzes'}
-                      sheet={group.quizzesSheet}
-                      kind="quizzes"
-                    />
-                  )}
+                    {group.quizzesSheet && (
+                      <SheetAccordion
+                        title={group.quizzesSheet.sheet_name || 'Quizzes'}
+                        sheet={group.quizzesSheet}
+                        kind="quizzes"
+                      />
+                    )}
 
-                  {group.attendanceSheet && (
-                    <SheetAccordion
-                      title={group.attendanceSheet.sheet_name || 'Attendance'}
-                      sheet={group.attendanceSheet}
-                      kind="attendance"
-                    />
-                  )}
-                </div>
-              </article>
-            ))}
+                    {group.attendanceSheet && (
+                      <SheetAccordion
+                        title={group.attendanceSheet.sheet_name || 'Attendance'}
+                        sheet={group.attendanceSheet}
+                        kind="attendance"
+                      />
+                    )}
+                  </div>
+                </article>
+              );
+            })}
           </div>
         )}
       </main>

@@ -416,6 +416,7 @@ textarea {
 .grade-accordion-trigger {
   width: 100%;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -444,7 +445,7 @@ textarea {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-shrink: 0;
+  margin-left: auto;
 }
 
 .accordion-chevron {
@@ -461,6 +462,47 @@ textarea {
   padding: 6px 12px 10px;
   background: #fff;
   border-top: 1px solid var(--border);
+}
+
+.quiz-breakdown-head,
+.quiz-breakdown-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 12px;
+  align-items: baseline;
+  padding: 7px 0;
+}
+
+.quiz-breakdown-head {
+  font-size: 0.74rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--border);
+}
+
+.quiz-breakdown-head span:not(:first-child) {
+  min-width: 58px;
+  text-align: right;
+}
+
+.quiz-breakdown-row {
+  border-bottom: 1px solid #eef2f6;
+  font-size: 0.88rem;
+}
+
+.quiz-breakdown-row:last-child {
+  border-bottom: none;
+}
+
+.quiz-breakdown-row .grade-field-value {
+  min-width: 58px;
+}
+
+.quiz-breakdown-row.is-total {
+  border-top: 1px solid var(--border);
+  font-weight: 700;
 }
 
 /* Admin Layout */
