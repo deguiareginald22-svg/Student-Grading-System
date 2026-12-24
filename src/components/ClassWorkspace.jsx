@@ -329,7 +329,7 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
         };
       });
 
-      await supabase.rpc('import_class_sheet', {
+      const { error: rpcErr } = await supabase.rpc('import_class_sheet', {
         p_class_id: classId,
         p_sheet_id: populateTarget.id,
         p_original_sheet_name: srcSheet.display_name,
@@ -343,12 +343,14 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
         p_storage_path: null,
         p_sheet_kind: populateTarget.sheet_kind,
       });
+      if (rpcErr) throw rpcErr;
 
       // Apply fresh visibility for the newly copied range (ensures unnamed % / day columns are visible)
-      await supabase
+      const { error: visErr } = await supabase
         .from('class_sheets')
         .update({ visible_columns: visibleCols, updated_at: new Date().toISOString() })
         .eq('id', populateTarget.id);
+      if (visErr) throw visErr;
 
       const targetId = populateTarget.id;
       const targetName = populateTarget.display_name;
@@ -745,7 +747,14 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
                     onClick={() => setShowVisibility((v) => !v)}
                   >
                     <Icon name="eye" size={14} />
-                    <span>Column Visibility</span>
+                    <span>
+                      Column Visibility (
+                      {
+                        activeSheet.headers.filter((h) => activeSheet.visible_columns?.[h.key])
+                          .length
+                      }
+                      /{activeSheet.headers.length})
+                    </span>
                   </button>
                 )}
 
@@ -775,18 +784,50 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
               </div>
             </div>
 
+            {(activeSheet.sheet_kind === 'attendance' || activeSheet.sheet_kind === 'quizzes') &&
+              activeSheet.headers?.some(
+                (h) => /^Column [A-Z]+$/i.test(h.label) && !activeSheet.visible_columns?.[h.key]
+              ) && (
+                <div
+                  className="alert alert-warn"
+                  style={{
+                    margin: 0,
+                    borderRadius: 0,
+                    borderLeft: 'none',
+                    borderRight: 'none',
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                  }}
+                >
+                  <span>
+                    Percentage or attendance day columns are currently hidden from students.
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    onClick={async () => {
+                      const { buildDefaultVisibility } = await import('../lib/excel');
+                      await updateVisibleColumns(
+                        activeSheet,
+                        buildDefaultVisibility(
+                          activeSheet.headers,
+                          activeSheet.school_id_col,
+                          activeSheet.student_name_col
+                        )
+                      );
+                      setMsg(`Enabled percentage and day columns for "${activeSheet.display_name}".`);
+                    }}
+                  >
+                    Enable All Grade/Day Columns
+                  </button>
+                </div>
+              )}
+
             {showVisibility && activeSheet.headers?.length > 0 && (
               <div className="visibility-panel">
-                {(activeSheet.sheet_kind === 'attendance' || activeSheet.sheet_kind === 'quizzes') &&
-                  activeSheet.headers.some(
-                    (h) => /^Column [A-Z]+$/i.test(h.label) && !activeSheet.visible_columns?.[h.key]
-                  ) && (
-                    <div className="alert alert-warn" style={{ marginBottom: 10 }}>
-                      Some percentage or attendance day columns are currently hidden from students.
-                      Click <strong>Show Grade Columns</strong> below so students can see percentages
-                      and full monthly day counts.
-                    </div>
-                  )}
                 <div
                   style={{
                     display: 'flex',

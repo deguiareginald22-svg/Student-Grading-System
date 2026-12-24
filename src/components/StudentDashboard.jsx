@@ -46,9 +46,13 @@ function groupCardsByClass(cards) {
     const group = byClass.get(key);
     const kind = resolveSheetKind(card);
     if (kind === 'quizzes') {
-      group.quizzesSheet = card;
+      if (!group.quizzesSheet || card.sheet_kind === 'quizzes') {
+        group.quizzesSheet = card;
+      }
     } else if (kind === 'attendance') {
-      group.attendanceSheet = card;
+      if (!group.attendanceSheet || card.sheet_kind === 'attendance') {
+        group.attendanceSheet = card;
+      }
     } else {
       group.mainSheets.push(card);
     }

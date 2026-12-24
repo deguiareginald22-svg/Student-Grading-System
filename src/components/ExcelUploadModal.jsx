@@ -240,6 +240,14 @@ export function ExcelUploadModal({ classId, targetSheet = null, onClose, onImpor
           p_sheet_kind: targetSheet?.sheet_kind || 'imported',
         });
         if (rpcErr) throw rpcErr;
+
+        if (sheetId) {
+          const { error: visErr } = await supabase
+            .from('class_sheets')
+            .update({ visible_columns: visibleColumns, updated_at: new Date().toISOString() })
+            .eq('id', sheetId);
+          if (visErr) throw visErr;
+        }
         lastImportedSheetId = sheetId;
       }
 
