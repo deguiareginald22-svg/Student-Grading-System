@@ -249,14 +249,30 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
     }
     setPopulateTarget(targetSheet);
     setSourceSheetId(preferred?.id || '');
-    applySourceRange(preferred, 0, (preferred?.headers?.length || 1) - 1);
+    const startIdx = defaultStartIndexForSheet(preferred, targetSheet?.sheet_kind);
+    applySourceRange(preferred, startIdx, (preferred?.headers?.length || 1) - 1);
     loadSourcePreview(preferred?.id || '');
+  }
+
+  function defaultStartIndexForSheet(srcSheet, targetKind) {
+    const headers = srcSheet?.headers || [];
+    if (headers.length === 0) return 0;
+    if (targetKind === 'attendance' || targetKind === 'quizzes' || targetKind === 'published') {
+      const idIdx = headers.findIndex((h) => h.key === srcSheet.school_id_col);
+      const nameIdx = headers.findIndex((h) => h.key === srcSheet.student_name_col);
+      const afterIdentity = Math.max(idIdx, nameIdx) + 1;
+      if (afterIdentity > 0 && afterIdentity < headers.length) {
+        return afterIdentity;
+      }
+    }
+    return 0;
   }
 
   function handleSourceSheetChange(nextId) {
     setSourceSheetId(nextId);
     const src = importedSheets.find((s) => s.id === nextId);
-    applySourceRange(src, 0, (src?.headers?.length || 1) - 1);
+    const startIdx = defaultStartIndexForSheet(src, populateTarget?.sheet_kind);
+    applySourceRange(src, startIdx, (src?.headers?.length || 1) - 1);
     loadSourcePreview(nextId);
   }
 
@@ -327,6 +343,12 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
         p_storage_path: null,
         p_sheet_kind: populateTarget.sheet_kind,
       });
+
+      // Apply fresh visibility for the newly copied range (ensures unnamed % / day columns are visible)
+      await supabase
+        .from('class_sheets')
+        .update({ visible_columns: visibleCols, updated_at: new Date().toISOString() })
+        .eq('id', populateTarget.id);
 
       const targetId = populateTarget.id;
       const targetName = populateTarget.display_name;
@@ -755,6 +777,16 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
 
             {showVisibility && activeSheet.headers?.length > 0 && (
               <div className="visibility-panel">
+                {(activeSheet.sheet_kind === 'attendance' || activeSheet.sheet_kind === 'quizzes') &&
+                  activeSheet.headers.some(
+                    (h) => /^Column [A-Z]+$/i.test(h.label) && !activeSheet.visible_columns?.[h.key]
+                  ) && (
+                    <div className="alert alert-warn" style={{ marginBottom: 10 }}>
+                      Some percentage or attendance day columns are currently hidden from students.
+                      Click <strong>Show Grade Columns</strong> below so students can see percentages
+                      and full monthly day counts.
+                    </div>
+                  )}
                 <div
                   style={{
                     display: 'flex',
