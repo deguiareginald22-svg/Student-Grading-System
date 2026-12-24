@@ -11,6 +11,10 @@ import {
   validateExcelFile,
 } from '../src/lib/excel';
 import {
+  formatQuizFields,
+  summarizeAttendanceFields,
+} from '../src/lib/gradeFormat';
+import {
   sanitizeStudentAuthError,
   schoolIdToInternalEmail,
 } from '../src/lib/supabase';
@@ -135,5 +139,54 @@ describe('Internal student identifier mapping', () => {
     expect(sanitizeStudentAuthError('Email not confirmed')).toBe(
       'Invalid School ID or password.'
     );
+  });
+});
+
+describe('Quiz and Attendance accordion formatters', () => {
+  it('pairs Quiz raw score columns with their next percentage column', () => {
+    const formatted = formatQuizFields([
+      { label: 'Q1', value: '39' },
+      { label: 'Column E', value: '98.75' },
+      { label: 'Q2', value: '13' },
+      { label: 'Column H', value: '82.50' },
+      { label: 'Total', value: '55' },
+      { label: 'Column Q', value: '89.29' },
+    ]);
+
+    expect(formatted).toEqual([
+      { label: 'Q1', value: '39', pct: '98.75%' },
+      { label: 'Q2', value: '13', pct: '82.50%' },
+      { label: 'Total', value: '55', pct: '89.29%' },
+    ]);
+  });
+
+  it('summarizes Attendance by Month header and days attended using real workbook sheets', () => {
+    const samplePath = path.resolve(
+      process.cwd(),
+      'designinspire',
+      'Math 22P_ 1st sem 2026-27.xlsx'
+    );
+    const wb = readWorkbookFromBuffer(fs.readFileSync(samplePath));
+    const attMatrix = sheetToMatrix(wb.Sheets['Attendance']);
+    const attParsed = parseWorksheetData(attMatrix, { headerRowIndex: 0 });
+    const vis = buildDefaultVisibility(
+      attParsed.headers,
+      attParsed.schoolIdCol,
+      attParsed.studentNameCol
+    );
+
+    // Second student (ALFANTE, JULIE ANN BASTASA) has 1 FALSE in July, all TRUE in Aug/Sep
+    const alfante = attParsed.rows.find((r) => r.schoolId === '80117590');
+    const visibleFields = attParsed.headers
+      .filter((h) => vis[h.key])
+      .map((h) => ({ label: h.label, value: alfante.rawCells[h.key] }));
+
+    const summary = summarizeAttendanceFields(visibleFields);
+    expect(summary.rows).toEqual([
+      { label: 'July', value: '7 / 8 days' },
+      { label: 'August', value: '8 / 8 days' },
+      { label: 'September', value: '1 / 1 day' },
+    ]);
+    expect(summary.summary).toBe('16 / 17 days');
   });
 });

@@ -1,19 +1,22 @@
 import { useEffect, useState } from 'react';
+import { formatQuizFields, summarizeAttendanceFields } from '../lib/gradeFormat';
 import { supabase } from '../lib/supabase';
 import { Icon } from './Icons';
 
-function findSummaryField(fields, kind) {
-  if (!fields || fields.length === 0) return null;
-  const patterns =
-    kind === 'quizzes'
-      ? [/\btotal\b/i, /\baverage\b|\bavg\b/i, /\bscore\b|\bgrade\b/i]
-      : [/\btotal\b/i, /%|\bpercent/i, /\battendance\b/i, /\babsences?\b/i];
-
+function findQuizSummary(formattedRows) {
+  if (!formattedRows || formattedRows.length === 0) return '';
+  const patterns = [/\btotal\b/i, /\baverage\b|\bavg\b/i, /\bscore\b|\bgrade\b/i];
   for (const rx of patterns) {
-    const match = fields.find((f) => rx.test(f.label) && String(f.value ?? '').trim() !== '');
-    if (match) return match;
+    const match = formattedRows.find(
+      (r) => rx.test(r.label) && (r.value !== '' || r.pct !== '')
+    );
+    if (match) {
+      const scorePart = match.value || '—';
+      const pctPart = match.pct ? ` (${match.pct})` : '';
+      return `${match.label}: ${scorePart}${pctPart}`;
+    }
   }
-  return null;
+  return '';
 }
 
 function groupCardsByClass(cards) {
@@ -44,8 +47,21 @@ function groupCardsByClass(cards) {
 
 function SheetAccordion({ title, sheet, kind }) {
   const [open, setOpen] = useState(false);
-  const fields = sheet?.fields || [];
-  const summary = findSummaryField(fields, kind);
+  const rawFields = sheet?.fields || [];
+
+  let rows = [];
+  let summaryText = '';
+
+  if (kind === 'quizzes') {
+    rows = formatQuizFields(rawFields);
+    summaryText = findQuizSummary(rows);
+  } else if (kind === 'attendance') {
+    const att = summarizeAttendanceFields(rawFields);
+    rows = att.rows;
+    summaryText = att.summary;
+  } else {
+    rows = rawFields.map((f) => ({ label: f.label, value: f.value, pct: '' }));
+  }
 
   return (
     <div className="grade-accordion">
@@ -58,15 +74,11 @@ function SheetAccordion({ title, sheet, kind }) {
         <div className="grade-accordion-title">
           <span>{title}</span>
           <span className="muted" style={{ fontSize: '0.78rem' }}>
-            ({fields.length} {fields.length === 1 ? 'item' : 'items'})
+            ({rows.length} {kind === 'attendance' ? (rows.length === 1 ? 'month' : 'months') : (rows.length === 1 ? 'item' : 'items')})
           </span>
         </div>
         <div className="grade-accordion-right">
-          {summary && (
-            <span className="badge badge-blue">
-              {summary.label}: {summary.value}
-            </span>
-          )}
+          {summaryText && <span className="badge badge-blue">{summaryText}</span>}
           <span className={`accordion-chevron ${open ? 'open' : ''}`} aria-hidden="true">
             &#9662;
           </span>
@@ -75,11 +87,18 @@ function SheetAccordion({ title, sheet, kind }) {
 
       {open && (
         <div className="grade-accordion-panel">
-          {fields.length > 0 ? (
-            fields.map((f, idx) => (
-              <div key={`${f.label}-${idx}`} className="grade-field-row">
-                <span className="grade-field-label">{f.label}</span>
-                <span className="grade-field-value">{f.value || '—'}</span>
+          {rows.length > 0 ? (
+            rows.map((r, idx) => (
+              <div key={`${r.label}-${idx}`} className="grade-field-row">
+                <span className="grade-field-label">{r.label}</span>
+                <span className="grade-field-value">
+                  {r.value || '—'}
+                  {r.pct ? (
+                    <span className="muted" style={{ marginLeft: 6, fontWeight: 500 }}>
+                      ({r.pct})
+                    </span>
+                  ) : null}
+                </span>
               </div>
             ))
           ) : (

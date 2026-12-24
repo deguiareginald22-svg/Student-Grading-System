@@ -54,6 +54,8 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
 
   const [populateTarget, setPopulateTarget] = useState(null); // target built-in sheet obj
   const [sourceSheetId, setSourceSheetId] = useState('');
+  const [sourcePreviewRows, setSourcePreviewRows] = useState([]);
+  const [loadingSourcePreview, setLoadingSourcePreview] = useState(false);
   const [rangeStartIdx, setRangeStartIdx] = useState(0);
   const [rangeEndIdx, setRangeEndIdx] = useState(0);
   const [sourceColKeys, setSourceColKeys] = useState([]);
@@ -216,6 +218,25 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
     setSourceColKeys(headers.slice(lo, hi + 1).map((h) => h.key));
   }
 
+  async function loadSourcePreview(sheetId) {
+    if (!sheetId) {
+      setSourcePreviewRows([]);
+      return;
+    }
+    setLoadingSourcePreview(true);
+    try {
+      const { data } = await supabase
+        .from('grade_rows')
+        .select('id, row_number, row_data')
+        .eq('class_sheet_id', sheetId)
+        .order('row_number', { ascending: true })
+        .limit(12);
+      setSourcePreviewRows(data || []);
+    } finally {
+      setLoadingSourcePreview(false);
+    }
+  }
+
   function openPopulateFromSheet(targetSheet) {
     // Pick the best matching source sheet for Attendance or Quizzes if one exists
     let preferred = importedSheets[0];
@@ -229,12 +250,14 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
     setPopulateTarget(targetSheet);
     setSourceSheetId(preferred?.id || '');
     applySourceRange(preferred, 0, (preferred?.headers?.length || 1) - 1);
+    loadSourcePreview(preferred?.id || '');
   }
 
   function handleSourceSheetChange(nextId) {
     setSourceSheetId(nextId);
     const src = importedSheets.find((s) => s.id === nextId);
     applySourceRange(src, 0, (src?.headers?.length || 1) - 1);
+    loadSourcePreview(nextId);
   }
 
   async function handlePopulateTarget(e) {
@@ -911,7 +934,7 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
 
       {populateTarget && (
         <div className="modal-backdrop" onClick={() => setPopulateTarget(null)}>
-          <div className="modal-box" onClick={(e) => e.stopPropagation()}>
+          <div className="modal-box modal-box-wide" onClick={(e) => e.stopPropagation()}>
             <div className="modal-head">
               <h2>Copy Range into {populateTarget.display_name}</h2>
               <button className="btn btn-sm" onClick={() => setPopulateTarget(null)}>
@@ -992,30 +1015,87 @@ export function ClassWorkspace({ classes, refreshClasses, session }) {
 
                   <div className="field">
                     <label>
-                      Columns Included ({sourceColKeys.length} selected)
+                      Table Preview (highlighted columns will be copied &mdash; {sourceColKeys.length} selected)
                     </label>
-                    <div className="visibility-grid" style={{ maxHeight: 220, overflowY: 'auto' }}>
-                      {selectedSource.headers.map((h, idx) => {
-                        const checked = sourceColKeys.includes(h.key);
-                        return (
-                          <label key={h.key} className="vis-item">
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={() =>
-                                setSourceColKeys((prev) =>
-                                  checked
-                                    ? prev.filter((k) => k !== h.key)
-                                    : [...prev, h.key]
-                                )
-                              }
-                            />
-                            <span>
-                              <strong>{colLetterFromHeader(h, idx)}</strong>: {h.label}
-                            </span>
-                          </label>
-                        );
-                      })}
+                    <div
+                      className="sheet-table-wrap"
+                      style={{ maxHeight: 240, border: '1px solid var(--border)', borderRadius: 6 }}
+                    >
+                      <table className="excel-table">
+                        <thead>
+                          <tr>
+                            <th className="excel-row-num">#</th>
+                            {selectedSource.headers.map((h, idx) => {
+                              const selected = sourceColKeys.includes(h.key);
+                              const letter = colLetterFromHeader(h, idx);
+                              return (
+                                <th
+                                  key={h.key}
+                                  title="Click to toggle this column"
+                                  onClick={() =>
+                                    setSourceColKeys((prev) =>
+                                      selected
+                                        ? prev.filter((k) => k !== h.key)
+                                        : [...prev, h.key]
+                                    )
+                                  }
+                                  style={{
+                                    cursor: 'pointer',
+                                    background: selected ? '#dbeafe' : '#f1f5f9',
+                                    color: selected ? '#1e3a8a' : 'var(--text-muted)',
+                                  }}
+                                >
+                                  <div style={{ fontSize: '0.72rem', fontWeight: 700 }}>
+                                    Col {letter} {selected ? '✓' : ''}
+                                  </div>
+                                  <div>{h.label}</div>
+                                </th>
+                              );
+                            })}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {loadingSourcePreview ? (
+                            <tr>
+                              <td
+                                colSpan={selectedSource.headers.length + 1}
+                                style={{ textAlign: 'center', padding: 14 }}
+                              >
+                                Loading table preview...
+                              </td>
+                            </tr>
+                          ) : sourcePreviewRows.length === 0 ? (
+                            <tr>
+                              <td
+                                colSpan={selectedSource.headers.length + 1}
+                                style={{ textAlign: 'center', padding: 14 }}
+                              >
+                                No rows in this worksheet.
+                              </td>
+                            </tr>
+                          ) : (
+                            sourcePreviewRows.map((r) => (
+                              <tr key={r.id}>
+                                <td className="excel-row-num">{r.row_number}</td>
+                                {selectedSource.headers.map((h) => {
+                                  const selected = sourceColKeys.includes(h.key);
+                                  return (
+                                    <td
+                                      key={h.key}
+                                      style={{
+                                        background: selected ? '#eff6ff' : undefined,
+                                        opacity: selected ? 1 : 0.45,
+                                      }}
+                                    >
+                                      {r.row_data?.[h.key] ?? ''}
+                                    </td>
+                                  );
+                                })}
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                      </table>
                     </div>
                   </div>
                 </>

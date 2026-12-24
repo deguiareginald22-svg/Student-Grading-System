@@ -259,8 +259,8 @@ export function buildDefaultVisibility(headers, schoolIdCol, studentNameCol) {
   const vis = {};
   for (const h of headers) {
     const isIdentity = h.key === schoolIdCol || h.key === studentNameCol;
-    const isUnnamedIndex = /^Column [A-Z]+$/i.test(h.label) || /^(#|no\.?)$/i.test(h.label.trim());
-    vis[h.key] = !isIdentity && !isUnnamedIndex;
+    const isRowNumberCol = /^(#|no\.?)$/i.test(h.label.trim());
+    vis[h.key] = !isIdentity && !isRowNumberCol;
   }
   return vis;
 }
