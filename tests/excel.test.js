@@ -1,0 +1,129 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import * as XLSX from 'xlsx';
+import {
+  buildDefaultVisibility,
+  parseWorksheetData,
+  readWorkbookFromBuffer,
+  sheetToMatrix,
+  suggestHeaderRowIndex,
+  validateExcelFile,
+} from '../src/lib/excel';
+import {
+  sanitizeStudentAuthError,
+  schoolIdToInternalEmail,
+} from '../src/lib/supabase';
+
+describe('Excel parser and validator', () => {
+  it('validates file extensions and non-empty files', () => {
+    expect(validateExcelFile({ name: 'grades.xlsx', size: 100 })).toBeNull();
+    expect(validateExcelFile({ name: 'grades.xls', size: 100 })).toBeNull();
+    expect(validateExcelFile({ name: 'grades.csv', size: 100 })).toMatch(/Unsupported/);
+    expect(validateExcelFile({ name: 'grades.xlsx', size: 0 })).toMatch(/empty/);
+  });
+
+  it('parses standard Row-1 header spreadsheet and hides School ID & Student Name by default', () => {
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.aoa_to_sheet([
+      ['School ID', 'Student Name', 'Preliminary', 'Midterm', 'Final', 'Average'],
+      ['20240123', 'Juan Dela Cruz', 85, 88, 92, 88],
+      ['', '', '', '', '', ''], // blank row
+      ['20240124', 'Maria Santos', 90, 91, 94, 92],
+    ]);
+    XLSX.utils.book_append_sheet(wb, ws, 'BSCS 1A');
+    const buf = XLSX.write(wb, { type: 'array', bookType: 'xlsx' });
+
+    const parsedWb = readWorkbookFromBuffer(buf);
+    const matrix = sheetToMatrix(parsedWb.Sheets['BSCS 1A']);
+    const result = parseWorksheetData(matrix, { headerRowIndex: 0 });
+
+    expect(result.headers.map((h) => h.label)).toEqual([
+      'School ID',
+      'Student Name',
+      'Preliminary',
+      'Midterm',
+      'Final',
+      'Average',
+    ]);
+    expect(result.blankRowsSkipped).toBe(1);
+    expect(result.rows).toHaveLength(2);
+    expect(result.rows[0].schoolId).toBe('20240123');
+    expect(result.rows[0].fullName).toBe('Juan Dela Cruz');
+    expect(result.missingIdCount).toBe(0);
+    expect(result.duplicateIds).toEqual([]);
+
+    const vis = buildDefaultVisibility(
+      result.headers,
+      result.schoolIdCol,
+      result.studentNameCol
+    );
+    expect(vis[result.schoolIdCol]).toBe(false);
+    expect(vis[result.studentNameCol]).toBe(false);
+    expect(vis[result.headers[2].key]).toBe(true);
+    expect(vis[result.headers[5].key]).toBe(true);
+  });
+
+  it('detects missing and duplicate School IDs without silently discarding them', () => {
+    const matrix = [
+      ['School ID', 'Student Name', 'Laboratory', 'Final Grade'],
+      ['20240123', 'Juan Dela Cruz', '90', '91'],
+      ['20240123', 'Duplicate Student', '80', '82'],
+      ['', 'Missing ID Student', '85', '86'],
+    ];
+    const result = parseWorksheetData(matrix, { headerRowIndex: 0 });
+    expect(result.rows).toHaveLength(3);
+    expect(result.duplicateIds).toEqual(['20240123']);
+    expect(result.missingIdCount).toBe(1);
+    expect(result.rows[0].status).toBe('duplicate_id');
+    expect(result.rows[1].status).toBe('duplicate_id');
+    expect(result.rows[2].status).toBe('missing_id');
+    expect(result.rows[2].include).toBe(false);
+  });
+
+  it('parses the real sample workbook Math 22P_ 1st sem 2026-27.xlsx', () => {
+    const samplePath = path.resolve(
+      process.cwd(),
+      'designinspire',
+      'Math 22P_ 1st sem 2026-27.xlsx'
+    );
+    const buffer = fs.readFileSync(samplePath);
+    const wb = readWorkbookFromBuffer(buffer);
+    expect(wb.SheetNames).toContain('Comp');
+    expect(wb.SheetNames).toContain('Rating Sheet');
+
+    const compMatrix = sheetToMatrix(wb.Sheets['Comp']);
+    const compResult = parseWorksheetData(compMatrix, { headerRowIndex: 0 });
+    expect(compResult.headers.map((h) => h.label)).toContain('ID number');
+    expect(compResult.headers.map((h) => h.label)).toContain('Name');
+    expect(compResult.headers.map((h) => h.label)).toContain('Final Grade');
+    // Row 2 in Comp is weights (15.00, 25.00...) with missing ID -> flagged, not discarded
+    expect(compResult.missingIdCount).toBeGreaterThanOrEqual(1);
+    const validStudents = compResult.rows.filter((r) => r.status === 'valid');
+    expect(validStudents.length).toBe(40);
+    expect(validStudents[0].schoolId).toBe('80041060');
+
+    // Rating Sheet has school title banners at top; suggestHeaderRowIndex should find Row 8 (index 7)
+    const ratingMatrix = sheetToMatrix(wb.Sheets['Rating Sheet']);
+    expect(suggestHeaderRowIndex(ratingMatrix)).toBe(7);
+  });
+});
+
+describe('Internal student identifier mapping', () => {
+  it('maps School IDs deterministically and case-insensitively without exposing email semantics', () => {
+    const a = schoolIdToInternalEmail(' 2024-AB12 ');
+    const b = schoolIdToInternalEmail('2024-ab12');
+    const c = schoolIdToInternalEmail('2024-AB13');
+
+    expect(a).toBe(b);
+    expect(a).not.toBe(c);
+    expect(a).toMatch(/^s\.[0-9a-f]+@student\.gradeportal\.example$/);
+
+    expect(sanitizeStudentAuthError('Invalid login credentials')).toBe(
+      'Invalid School ID or password.'
+    );
+    expect(sanitizeStudentAuthError('Email not confirmed')).toBe(
+      'Invalid School ID or password.'
+    );
+  });
+});
