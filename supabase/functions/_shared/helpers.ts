@@ -123,11 +123,16 @@ export async function requireProfessor(
     return jsonResponse({ error: 'Invalid or expired session' }, 401);
   }
 
-  const { data: adminRow } = await adminClient
+  const { data: adminRow, error: adminErr } = await adminClient
     .from('admin_users')
     .select('auth_user_id')
     .eq('auth_user_id', data.user.id)
     .maybeSingle();
+
+  if (adminErr) {
+    console.error('admin_users lookup failed:', adminErr);
+    return jsonResponse({ error: `Admin verification failed: ${adminErr.message}` }, 500);
+  }
 
   if (!adminRow) {
     return jsonResponse({ error: 'Forbidden: professor privileges required' }, 403);

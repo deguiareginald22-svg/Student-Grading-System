@@ -93,8 +93,8 @@ export default function App() {
         setSession(null);
         setRoleInfo(null);
         setClasses([]);
-      } else if (event === 'TOKEN_REFRESHED') {
-        supabase.auth.getSession().then(({ data }) => setSession(data.session));
+      } else if (event === 'TOKEN_REFRESHED' || event === 'SIGNED_IN') {
+        syncSession();
       }
     });
 

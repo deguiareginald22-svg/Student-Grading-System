@@ -66,12 +66,20 @@ export async function invokeFunction(name, payload, accessToken = null) {
     throw new Error('Supabase is not configured. Check your .env file.');
   }
 
+  let token = accessToken;
+  if (token && supabase) {
+    const { data } = await supabase.auth.getSession();
+    if (data?.session?.access_token) {
+      token = data.session.access_token;
+    }
+  }
+
   const headers = {
     'Content-Type': 'application/json',
     apikey: supabaseAnonKey,
   };
-  if (accessToken) {
-    headers.Authorization = `Bearer ${accessToken}`;
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
   }
 
   let res;
